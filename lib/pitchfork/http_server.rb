@@ -833,6 +833,7 @@ module Pitchfork
 
     def spawn_initial_mold
       mold = Worker.new(nil, version: @version)
+      mold.update_deadline(@spawn_timeout)
       mold.create_socketpair!
       mold.pid = Pitchfork.clean_fork(setpgid: setpgid) do
         proc_name role: "(#{mold.version}.#{mold.generation}) mold", status: "init"
