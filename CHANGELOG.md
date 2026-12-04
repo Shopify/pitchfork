@@ -1,5 +1,7 @@
 # Unreleased
 
+- Reset the initial mold spawn deadline during hot restarts to avoid inheriting an expired promotion deadline.
+
 # 0.19.0
 
 - Add `after_child_ready` hook.

@@ -99,6 +99,46 @@ class RestartTest < Pitchfork::IntegrationTest
   end
 
   if Pitchfork::REFORKING_AVAILABLE
+    def test_restart_with_expired_mold_promotion_deadline
+      addr, port = unused_port
+
+      File.write("Gemfile", <<~RUBY)
+        source "https://rubygems.org"
+
+        gem "pitchfork", path: #{ROOT.inspect}
+      RUBY
+      File.write("env.ru", <<~RUBY)
+        # Keep the new mold booting past the monitor's first timeout check.
+        sleep 1
+        run lambda { |_env| [200, {}, ["OK"]] }
+      RUBY
+
+      pid = spawn_server(app: "env.ru", bundler: true, config: <<~RUBY)
+        listen "#{addr}:#{port}"
+        worker_processes 1
+        spawn_timeout 5
+        restart_command ["bundle", "exec", "pitchfork"]
+
+        after_monitor_ready do |server|
+          if server.version == 0
+            Pitchfork::SharedMemory.mold_promotion_state.deadline = 1
+            server.logger.info("Seeded expired mold promotion deadline")
+          end
+        end
+      RUBY
+
+      assert_stderr(/Seeded expired mold promotion deadline/, timeout: 5)
+      assert_healthy("http://#{addr}:#{port}")
+      File.truncate("stderr.log", 0)
+      Process.kill(:USR1, pid)
+
+      assert_stderr(/monitor v=1 initializing with inherited state/, timeout: 5)
+      assert_stderr(/worker=0 gen=1.0 pid=\d+ ready/, timeout: 5)
+      refute_stderr(/timed out|restart cancelled/)
+      assert_healthy("http://#{addr}:#{port}")
+      assert_clean_shutdown(pid)
+    end
+
     # If the mold and monitor are the same process, we can't recover from a failed boot.
     def test_restart_mold_crash
       addr, port = unused_port
