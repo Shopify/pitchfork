@@ -1,5 +1,7 @@
 # Unreleased
 
+- Fix a USR1 hot restart failure that could occur after a previous refork left an expired mold promotion deadline in shared memory. When reforking is available, `spawn_timeout` now also applies while the initial mold loads the application on cold boot.
+
 # 0.19.0
 
 - Add `after_child_ready` hook.
