@@ -1080,6 +1080,11 @@ module Pitchfork
       tmp.each { |io| io.close rescue nil } # break out of IO.select
     end
 
+    # nuke_listeners! replaces readers with [false] once QUIT, TERM or INT is received
+    def exiting?(readers)
+      !readers[0]
+    end
+
     def reset_signal_handlers
       [:QUIT, :TERM, :INT].each { |sig| trap(sig) { exit!(0) } }
     end
@@ -1183,7 +1188,9 @@ module Pitchfork
             when false, :wait_readable
               # no message, keep looping
             when Message::PromoteWorker
-              if Info.fork_safe?
+              if exiting?(readers)
+                logger.info("#{worker.to_log} is exiting, can't refork")
+              elsif Info.fork_safe?
                 spawn_mold(worker)
               else
                 logger.error("#{worker.to_log} is no longer fork safe, can't refork")
@@ -1213,7 +1220,7 @@ module Pitchfork
           # timeout so we can update .deadline and keep parent from SIGKILL-ing us
           worker.update_deadline(@timeout)
 
-          if @refork_condition && Info.fork_safe? && !worker.outdated?
+          if @refork_condition && !exiting?(readers) && Info.fork_safe? && !worker.outdated?
             if @refork_condition.met?(worker, logger)
               proc_name status: "requests: #{worker.requests_count}, spawning mold"
               if spawn_mold(worker)
