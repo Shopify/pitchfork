@@ -262,6 +262,44 @@ class ReforkingTest < Pitchfork::IntegrationTest
       assert_clean_shutdown(pid)
     end
 
+    def test_no_refork_from_exiting_worker
+      addr, port = unused_port
+
+      pid = spawn_server(app: File.join(ROOT, "test/integration/env.ru"), config: <<~CONFIG)
+        listen "#{addr}:#{port}"
+        worker_processes 1
+        refork_after [5, 5]
+        timeout 3
+
+        after_request_complete do |_server, worker, _env|
+          if worker.requests_count == 5 && !File.exist?("worker-terminated")
+            File.write("worker-terminated", "")
+            Process.kill(:TERM, Process.pid)
+          end
+        end
+      CONFIG
+
+      assert_healthy("http://#{addr}:#{port}")
+      assert_stderr(/worker=0 gen=0.0 pid=\d+ ready/)
+      File.truncate("stderr.log", 0)
+
+      4.times do
+        assert_equal true, healthy?("http://#{addr}:#{port}")
+      end
+
+      assert_stderr(/worker=0 gen=0.0 pid=\d+ ready/, timeout: 5)
+      refute_stderr("refork condition met, promoting ourselves")
+
+      5.times do
+        assert_equal true, healthy?("http://#{addr}:#{port}")
+      end
+
+      assert_stderr("refork condition met, promoting ourselves", timeout: 3)
+      assert_stderr(/worker=0 gen=0.1 pid=\d+ ready/, timeout: 3)
+
+      assert_clean_shutdown(pid)
+    end
+
     def test_reforking_on_USR2
       addr, port = unused_port
 

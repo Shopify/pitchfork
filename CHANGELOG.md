@@ -1,5 +1,7 @@
 # Unreleased
 
+- Fix a worker that receives `QUIT` or `TERM` while it serves a request reforking into a mold with closed listeners, whose workers then fail at boot.
+
 # 0.19.0
 
 - Add `after_child_ready` hook.
