@@ -330,10 +330,8 @@ static int memory_page_memfd_create(size_t map_size)
 #else
     char name[SHM_NAME_BUF_SIZE];
     int fd;
+    /* shm_open sets FD_CLOEXEC itself; macOS rejects O_CLOEXEC with EINVAL */
     int shm_flags = O_CREAT | O_EXCL | O_RDWR;
-# ifdef O_CLOEXEC
-    shm_flags |= O_CLOEXEC;
-# endif
 
 retry_shm_open:
 
