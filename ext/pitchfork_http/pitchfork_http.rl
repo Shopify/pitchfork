@@ -229,9 +229,9 @@ http_version(struct http_parser *hp, const char *ptr, size_t len)
 }
 
 static void write_cont_value(struct http_parser *hp,
-                             char *buffer, const char *p)
+                             const char *buffer, const char *p)
 {
-  char *vptr;
+  const char *vptr;
   long end;
   long len = LEN(mark, p);
   long cont_len;
@@ -248,20 +248,12 @@ static void write_cont_value(struct http_parser *hp,
     return;
 
   cont_len = RSTRING_LEN(hp->cont);
-  if (cont_len > 0) {
-    --hp->mark;
-    len = LEN(mark, p);
-  }
   vptr = PTR_TO(mark);
 
-  /* normalize tab to space */
-  if (cont_len > 0) {
-    assert((' ' == *vptr || '\t' == *vptr) && "invalid leading white space");
-    *vptr = ' ';
-  }
-
   for (end = len - 1; end >= 0 && is_lws(vptr[end]); end--);
-  VALIDATE_MAX_LENGTH((size_t)cont_len + (size_t)(end + 1), FIELD_VALUE);
+  VALIDATE_MAX_LENGTH((size_t)cont_len + (cont_len > 0) + (size_t)(end + 1), FIELD_VALUE);
+  if (cont_len > 0)
+    rb_str_buf_cat(hp->cont, " ", 1);
   rb_str_buf_cat(hp->cont, vptr, end + 1);
 }
 
@@ -279,16 +271,23 @@ static int is_chunked(VALUE v)
 }
 
 static void write_value(VALUE self, struct http_parser *hp,
-                        char *buffer, const char *p)
+                        const char *buffer, const char *p)
 {
   VALUE f;
-  char *field = PTR_TO(start.field);
+  const char *raw_field = PTR_TO(start.field);
+  char field[256];
   size_t i;
   VALUE target = hp->env;
   VALUE v;
   VALUE e;
   int in_trailer = HP_FL_TEST(hp, INTRAILER);
   int disallow_cont = 0;
+
+  VALIDATE_MAX_LENGTH(hp->s.field_len, FIELD_NAME);
+  if (hp->s.field_len > sizeof(field))
+    parser_raise(eHttpParserError, MAX_FIELD_NAME_LENGTH_ERR);
+  for (i = 0; i < hp->s.field_len; i++)
+    field[i] = ascii_upcase(raw_field[i]);
 
   /* Reject ambiguous framing headers before normalizing dashes for Rack. */
   if (CONST_MEM_EQ("CONTENT_LENGTH", field, hp->s.field_len))
@@ -297,7 +296,6 @@ static void write_value(VALUE self, struct http_parser *hp,
     parser_raise(eHttpParserError, "invalid Transfer-Encoding");
 
   if (memchr(field, '_', hp->s.field_len)) {
-    VALIDATE_MAX_LENGTH(hp->s.field_len, FIELD_NAME);
     VALIDATE_MAX_LENGTH(LEN(mark, p), FIELD_VALUE);
     RB_OBJ_WRITE(self, &hp->cont, Qnil);
     return;
@@ -447,7 +445,7 @@ static size_t copy_chunk_data(struct http_parser *hp, const char *p, const char 
   action write_cont_value { write_cont_value(hp, buffer, fpc); }
   action request_method { request_method(hp, PTR_TO(mark), LEN(mark, fpc)); }
   action scheme {
-    rb_hash_aset(hp->env, g_rack_url_scheme, STR_NEW(mark, fpc));
+    rb_hash_aset(hp->env, g_rack_url_scheme, LEN(mark, fpc) == 5 ? g_https : g_http);
   }
   action host { rb_hash_aset(hp->env, g_http_host, STR_NEW(mark, fpc)); }
   action request_uri {
@@ -562,7 +560,7 @@ static void http_parser_init(struct http_parser *hp)
 
 /** exec **/
 static void
-http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len)
+http_parser_execute(VALUE self, struct http_parser *hp, const char *buffer, size_t len)
 {
   const char *p, *pe;
   int cs = hp->cs;
@@ -855,6 +853,9 @@ static void advance_str(VALUE str, off_t nr)
   if (len == 0)
     return;
 
+  if (nr < 0 || nr > len)
+    parser_raise(eHttpParserError, "trying to advance past end of buffer");
+
   rb_str_modify(str);
 
   assert(nr <= len && "trying to advance past end of buffer");
@@ -898,11 +899,12 @@ static VALUE HttpParser_content_length(VALUE self)
 static VALUE HttpParser_parse(VALUE self)
 {
   struct http_parser *hp = data_get(self);
-  VALUE data = hp->buf;
+  VALUE data;
 
   check_not_executing(hp);
   if (HP_FL_TEST(hp, TO_CLEAR))
     HttpParser_clear(self);
+  data = hp->buf;
 
   if (HP_FL_TEST(hp, INCHUNK) ||
       (HP_FL_TEST(hp, INBODY) && HP_FL_TEST(hp, CHUNKED) && !HP_FL_TEST(hp, INTRAILER)))
@@ -1097,6 +1099,8 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
   check_not_executing(hp);
   StringValue(dst);
   Check_Type(src, T_STRING);
+  if (dst == src)
+    rb_raise(rb_eArgError, "dst and src must be different strings");
   srclen = RSTRING_LEN(src);
 
   if (HP_FL_TEST(hp, CHUNKED)) {

@@ -365,7 +365,7 @@ module Pitchfork
       assert_nil @parser.trailers(req, str)
       assert_nil req['HTTP_CONTENT_MD5']
       assert_equal md5_b64, req['pitchfork.request_trailers']['HTTP_CONTENT_MD5']
-      assert_equal "CONTENT_MD5: #{md5_b64}\r\n", str
+      assert_equal md5_hdr, str
       str << "\r"
       assert_nil @parser.parse
       str << "\nGET / "
@@ -401,7 +401,7 @@ module Pitchfork
       }
       assert_nil req['HTTP_CONTENT_MD5']
       assert_equal md5_b64, req['pitchfork.request_trailers']['HTTP_CONTENT_MD5']
-      assert_equal "CONTENT_MD5: #{md5_b64}\r\n", str
+      assert_equal md5_hdr, str
       str << "\r"
       assert_nil @parser.parse
       str << "\n"
