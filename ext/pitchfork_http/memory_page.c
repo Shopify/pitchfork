@@ -59,10 +59,32 @@ static void init_page_size(void)
     }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+static inline unsigned long slot_load(const unsigned long *addr)
+{
+    return __atomic_load_n(addr, __ATOMIC_RELAXED);
+}
+
+static inline void slot_store(unsigned long *addr, unsigned long val)
+{
+    __atomic_store_n(addr, val, __ATOMIC_RELAXED);
+}
+#else
+static inline unsigned long slot_load(const unsigned long *addr)
+{
+    return *(const volatile unsigned long *)addr;
+}
+
+static inline void slot_store(unsigned long *addr, unsigned long val)
+{
+    *(volatile unsigned long *)addr = val;
+}
+#endif
+
 /* each slot is a counter */
 struct slot {
     unsigned long counter;
-} __attribute__((packed));
+};
 
 /* allow mmap-ed regions to store more than one counter */
 struct memory_page {
@@ -207,13 +229,13 @@ static unsigned long *memory_page_address(VALUE self, VALUE index)
 
 static VALUE memory_page_aref(VALUE self, VALUE index)
 {
-    return ULONG2NUM(*memory_page_address(self, index));
+    return ULONG2NUM(slot_load(memory_page_address(self, index)));
 }
 
 static VALUE memory_page_aset(VALUE self, VALUE index, VALUE value)
 {
     unsigned long *addr = memory_page_address(self, index);
-    *addr = NUM2ULONG(value);
+    slot_store(addr, NUM2ULONG(value));
     return value;
 }
 
@@ -278,13 +300,21 @@ static VALUE memory_page_close_on_exec_set(VALUE self, VALUE close_on_exec)
 static int memory_page_memfd_create(size_t map_size)
 {
 #ifdef HAVE_MEMFD_CREATE
-    int fd = memfd_create("pitchfork:memory_page", MFD_CLOEXEC);
+    unsigned int memfd_flags = MFD_CLOEXEC;
+# if defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
+    memfd_flags |= MFD_ALLOW_SEALING;
+# endif
+    int fd = memfd_create("pitchfork:memory_page", memfd_flags);
     if (fd == -1) {
         rb_sys_fail("memfd_create");
     }
 #else
     char name[SHM_NAME_BUF_SIZE];
     int fd;
+    int shm_flags = O_CREAT | O_EXCL | O_RDWR;
+# ifdef O_CLOEXEC
+    shm_flags |= O_CLOEXEC;
+# endif
 
 retry_shm_open:
 
@@ -292,7 +322,7 @@ retry_shm_open:
         rb_sys_fail("snprintf");
     }
 
-    fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    fd = shm_open(name, shm_flags, 0600);
     if (fd == -1) {
         if (errno == EEXIST) {
             goto retry_shm_open;
@@ -311,6 +341,13 @@ retry_shm_open:
         close(fd);
         rb_sys_fail("ftruncate");
     }
+
+#if defined(HAVE_MEMFD_CREATE) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) == -1) {
+        close(fd);
+        rb_sys_fail("fcntl F_ADD_SEALS");
+    }
+#endif
 
     return fd;
 }
