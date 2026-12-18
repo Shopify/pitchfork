@@ -39,16 +39,16 @@ static unsigned int MAX_HEADER_LEN = 1024 * (80 + 32); /* same as Mongrel */
 
 /* keep this small for other servers (e.g. yahns) since every client has one */
 struct http_parser {
-  int cs; /* Ragel internal state */
-  unsigned int flags;
+  short cs; /* Ragel internal state (0..124) */
+  unsigned short flags;
   unsigned int mark;
   unsigned int offset;
   union { /* these 2 fields don't nest */
     unsigned int field;
     unsigned int query;
   } start;
-  union {
-    unsigned int field_len; /* only used during header processing */
+  struct {
+    unsigned int field_len; /* only used during header/trailer processing */
     unsigned int dest_offset; /* only used during body processing */
   } s;
   VALUE buf;
@@ -382,6 +382,26 @@ static void write_value(VALUE self, struct http_parser *hp,
   }
 }
 
+static size_t copy_chunk_data(struct http_parser *hp, const char *p, const char *pe)
+{
+  size_t nr, capa;
+
+  if (!RB_TYPE_P(hp->cont, T_STRING) || hp->len.chunk < 0 || p > pe) {
+    hp->cs = 0;
+    parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+  }
+  nr = MIN((size_t)hp->len.chunk, (size_t)(pe - p));
+  if (nr > 0) {
+    capa = rb_str_capacity(hp->cont);
+    if ((size_t)hp->s.dest_offset > capa || nr > capa - (size_t)hp->s.dest_offset)
+      rb_raise(rb_eRuntimeError, "destination buffer overflow");
+    memcpy(RSTRING_PTR(hp->cont) + hp->s.dest_offset, p, nr);
+    hp->s.dest_offset = ulong2uint((unsigned long)hp->s.dest_offset + nr);
+    hp->len.chunk -= (off_t)nr;
+  }
+  return nr;
+}
+
 /** Machine **/
 
 %%{
@@ -471,10 +491,7 @@ static void write_value(VALUE self, struct http_parser *hp,
 
   action skip_chunk_data {
   skip_chunk_data_hack: {
-    size_t nr = MIN((size_t)hp->len.chunk, REMAINING);
-    memcpy(RSTRING_PTR(hp->cont) + hp->s.dest_offset, fpc, nr);
-    hp->s.dest_offset += nr;
-    hp->len.chunk -= nr;
+    size_t nr = copy_chunk_data(hp, fpc, pe);
     p += nr;
     assert(hp->len.chunk >= 0 && "negative chunk length");
     if ((size_t)hp->len.chunk > REMAINING) {
@@ -500,10 +517,11 @@ static void http_parser_init(struct http_parser *hp)
   hp->offset = 0;
   hp->start.field = 0;
   hp->s.field_len = 0;
+  hp->s.dest_offset = 0;
   hp->len.content = 0;
   hp->cont = Qfalse; /* zero on MRI, should be optimized away by above */
   %% write init;
-  hp->cs = cs;
+  hp->cs = (short)cs;
 }
 
 /** exec **/
@@ -532,7 +550,7 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
   %% write exec;
 post_exec: /* "_out:" also goes here */
   if (hp->cs != http_parser_error)
-    hp->cs = cs;
+    hp->cs = (short)cs;
   hp->offset = ulong2uint(p - buffer);
 
   assert(p <= pe && "buffer overflow after parsing execute");
@@ -664,6 +682,8 @@ static void finalize_header(struct http_parser *hp)
 {
   VALUE server_port = g_port_80;
 
+  hp->cont = Qfalse;
+  hp->s.dest_offset = 0;
   set_url_scheme(hp->env, &server_port);
   set_server_vars(hp->env, &server_port);
 
@@ -781,14 +801,24 @@ static VALUE HttpParser_parse(VALUE self)
   if (HP_FL_TEST(hp, TO_CLEAR))
     HttpParser_clear(self);
 
+  if (HP_FL_TEST(hp, INCHUNK) ||
+      (HP_FL_TEST(hp, INBODY) && HP_FL_TEST(hp, CHUNKED) && !HP_FL_TEST(hp, INTRAILER)))
+    parser_raise(eHttpParserError, "cannot parse headers while reading chunked body");
+
   http_parser_execute(self, hp, RSTRING_PTR(data), RSTRING_LEN(data));
-  if (hp->offset > MAX_HEADER_LEN)
+  if (hp->offset > MAX_HEADER_LEN) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
     parser_raise(e413, "HTTP header is too large");
+  }
 
   if (hp->cs == http_parser_first_final ||
       hp->cs == http_parser_en_ChunkedBody) {
-    advance_str(data, hp->offset + 1);
+    off_t adv = (off_t)hp->offset;
+    if (adv < RSTRING_LEN(data))
+      adv += 1;
     hp->offset = 0;
+    advance_str(data, adv);
     if (HP_FL_TEST(hp, INTRAILER))
       HP_FL_SET(hp, REQEOF);
 
@@ -977,6 +1007,7 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
        * compaction may re-embed dst and only copies its logical length
        */
       rb_str_set_len(dst, hp->s.dest_offset);
+      hp->cont = Qfalse;
       advance_str(src, hp->offset);
 
       if (RSTRING_LEN(dst) == 0 && chunked_eof(hp)) {
