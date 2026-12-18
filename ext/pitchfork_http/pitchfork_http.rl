@@ -769,8 +769,12 @@ static void finalize_header(struct http_parser *hp)
 static VALUE HttpParser_alloc(VALUE klass)
 {
   struct http_parser *hp;
+  VALUE obj = TypedData_Make_Struct(klass, struct http_parser, &hp_type, hp);
 
-  return TypedData_Make_Struct(klass, struct http_parser, &hp_type, hp);
+  http_parser_init(hp);
+  hp->buf = Qnil;
+  hp->env = Qnil;
+  return obj;
 }
 
 #ifndef HAVE_RB_HASH_NEW_CAPA
@@ -810,7 +814,7 @@ static VALUE HttpParser_clear(VALUE self)
 
   check_not_executing(hp);
   /* we can't safely reuse .buf and .env if hijacked */
-  if (HP_FL_TEST(hp, HIJACK))
+  if (HP_FL_TEST(hp, HIJACK) || !RB_TYPE_P(hp->env, T_HASH) || !RB_TYPE_P(hp->buf, T_STRING))
     return HttpParser_init(self);
 
   http_parser_init(hp);
@@ -879,6 +883,8 @@ static VALUE HttpParser_parse(VALUE self)
       (HP_FL_TEST(hp, INBODY) && HP_FL_TEST(hp, CHUNKED) && !HP_FL_TEST(hp, INTRAILER)))
     parser_raise(eHttpParserError, "cannot parse headers while reading chunked body");
 
+  Check_Type(data, T_STRING);
+  Check_Type(hp->env, T_HASH);
   http_parser_execute_locked(self, hp, data);
   if (hp->offset > MAX_HEADER_LEN) {
     hp->cs = http_parser_error;
@@ -921,6 +927,7 @@ static VALUE HttpParser_add_parse(VALUE self, VALUE buffer)
   struct http_parser *hp = data_get(self);
 
   check_not_executing(hp);
+  Check_Type(hp->buf, T_STRING);
   Check_Type(buffer, T_STRING);
   rb_str_buf_append(hp->buf, buffer);
 
@@ -943,6 +950,8 @@ static VALUE HttpParser_headers(VALUE self, VALUE env, VALUE buf)
   struct http_parser *hp = data_get(self);
 
   check_not_executing(hp);
+  Check_Type(env, T_HASH);
+  Check_Type(buf, T_STRING);
   RB_OBJ_WRITE(self, &hp->buf, buf);
   RB_OBJ_WRITE(self, &hp->env, env);
 
@@ -1062,6 +1071,7 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
 
   check_not_executing(hp);
   StringValue(dst);
+  Check_Type(src, T_STRING);
   srclen = RSTRING_LEN(src);
 
   if (HP_FL_TEST(hp, CHUNKED)) {
@@ -1172,6 +1182,7 @@ RUBY_FUNC_EXPORTED void Init_pitchfork_http(void)
   id_uminus = rb_intern("-@");
   init_globals();
   rb_define_alloc_func(cHttpParser, HttpParser_alloc);
+  rb_undef_method(cHttpParser, "initialize_copy");
   rb_define_method(cHttpParser, "initialize", HttpParser_init, 0);
   rb_define_method(cHttpParser, "clear", HttpParser_clear, 0);
   rb_define_method(cHttpParser, "parse", HttpParser_parse, 0);
