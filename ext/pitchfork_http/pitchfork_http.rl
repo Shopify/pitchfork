@@ -480,8 +480,11 @@ static size_t copy_chunk_data(struct http_parser *hp, const char *p, const char 
   }
   action add_to_chunk_size {
     hp->len.chunk = step_incr(hp->len.chunk, fc, 16);
-    if (hp->len.chunk < 0)
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
       parser_raise(eHttpParserError, "invalid chunk size");
+    }
   }
   action header_done {
     finalize_header(hp);
@@ -518,7 +521,13 @@ static size_t copy_chunk_data(struct http_parser *hp, const char *p, const char 
 
   action skip_chunk_data {
   skip_chunk_data_hack: {
-    size_t nr = copy_chunk_data(hp, fpc, pe);
+    size_t nr;
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
+      parser_raise(eHttpParserError, "invalid chunk size");
+    }
+    nr = copy_chunk_data(hp, fpc, pe);
     p += nr;
     assert(hp->len.chunk >= 0 && "negative chunk length");
     if ((size_t)hp->len.chunk > REMAINING) {
@@ -1101,6 +1110,12 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
         rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_set_len(dst, 0);
+      if (hp->cs == http_parser_error || hp->len.chunk < 0) {
+        hp->cs = http_parser_error;
+        hp->len.chunk = 0;
+        hp->offset = 0;
+        parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+      }
       rb_str_modify_expand(dst, srclen); /* we can never copy more than srclen bytes */
 
       hp->s.dest_offset = 0;
@@ -1110,8 +1125,9 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
       consumed = hp->offset;
       hp->offset = 0;
       hp->cont = Qfalse;
-      if (hp->cs == http_parser_error)
+      if (hp->cs == http_parser_error) {
         parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+      }
 
       if (hp->s.dest_offset > consumed || (size_t)hp->s.dest_offset > rb_str_capacity(dst))
         rb_raise(rb_eRuntimeError, "destination buffer overflow");

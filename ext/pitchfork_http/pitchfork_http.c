@@ -434,7 +434,7 @@ static size_t copy_chunk_data(struct http_parser *hp, const char *p, const char 
 /** Machine **/
 
 
-#line 534 "pitchfork_http.rl"
+#line 543 "pitchfork_http.rl"
 
 
 /** Data **/
@@ -450,7 +450,7 @@ static const int http_parser_en_Trailers = 114;
 static const int http_parser_en_main = 1;
 
 
-#line 538 "pitchfork_http.rl"
+#line 547 "pitchfork_http.rl"
 
 static void http_parser_init(struct http_parser *hp)
 {
@@ -469,7 +469,7 @@ static void http_parser_init(struct http_parser *hp)
 	cs = http_parser_start;
 	}
 
-#line 551 "pitchfork_http.rl"
+#line 560 "pitchfork_http.rl"
   hp->cs = (short)cs;
 }
 
@@ -890,7 +890,7 @@ case 17:
 		goto st0;
 	goto st17;
 tr21:
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -922,7 +922,7 @@ tr104:
       rb_hash_aset(hp->env, g_path_info, str);
     }
   }
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -950,7 +950,7 @@ tr107:
     VALIDATE_MAX_URI_LENGTH(LEN(mark, p), FRAGMENT);
     rb_hash_aset(hp->env, g_fragment, STR_NEW(mark, p));
   }
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -976,7 +976,7 @@ tr111:
     VALIDATE_MAX_URI_LENGTH(LEN(mark, p), FRAGMENT);
     rb_hash_aset(hp->env, g_fragment, STR_NEW(mark, p));
   }
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -1017,7 +1017,7 @@ tr116:
       rb_hash_aset(hp->env, g_path_info, str);
     }
   }
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -1056,7 +1056,7 @@ tr123:
       rb_hash_aset(hp->env, g_path_info, str);
     }
   }
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -1093,7 +1093,7 @@ tr128:
       rb_hash_aset(hp->env, g_path_info, str);
     }
   }
-#line 486 "pitchfork_http.rl"
+#line 489 "pitchfork_http.rl"
 	{
     finalize_header(hp);
 
@@ -3107,15 +3107,18 @@ tr151:
 #line 481 "pitchfork_http.rl"
 	{
     hp->len.chunk = step_incr(hp->len.chunk, ( (unsigned char)*p), 16);
-    if (hp->len.chunk < 0)
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
       parser_raise(eHttpParserError, "invalid chunk size");
+    }
   }
 	goto st101;
 st101:
 	if ( ++p == pe )
 		goto _test_eof101;
 case 101:
-#line 3119 "pitchfork_http.c"
+#line 3122 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr153;
 		case 13u: goto st102;
@@ -3132,7 +3135,7 @@ case 101:
 		goto tr152;
 	goto st0;
 tr153:
-#line 510 "pitchfork_http.rl"
+#line 513 "pitchfork_http.rl"
 	{
     HP_FL_SET(hp, INTRAILER);
     RB_OBJ_WRITE(self, &hp->cont, Qfalse);
@@ -3146,7 +3149,7 @@ st123:
 	if ( ++p == pe )
 		goto _test_eof123;
 case 123:
-#line 3150 "pitchfork_http.c"
+#line 3153 "pitchfork_http.c"
 	goto st0;
 st102:
 	if ( ++p == pe )
@@ -3159,15 +3162,18 @@ tr152:
 #line 481 "pitchfork_http.rl"
 	{
     hp->len.chunk = step_incr(hp->len.chunk, ( (unsigned char)*p), 16);
-    if (hp->len.chunk < 0)
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
       parser_raise(eHttpParserError, "invalid chunk size");
+    }
   }
 	goto st103;
 st103:
 	if ( ++p == pe )
 		goto _test_eof103;
 case 103:
-#line 3171 "pitchfork_http.c"
+#line 3177 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto st104;
 		case 13u: goto st107;
@@ -3188,10 +3194,16 @@ st104:
 case 104:
 	goto tr159;
 tr159:
-#line 519 "pitchfork_http.rl"
+#line 522 "pitchfork_http.rl"
 	{
   skip_chunk_data_hack: {
-    size_t nr = copy_chunk_data(hp, p, pe);
+    size_t nr;
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
+      parser_raise(eHttpParserError, "invalid chunk size");
+    }
+    nr = copy_chunk_data(hp, p, pe);
     p += nr;
     assert(hp->len.chunk >= 0 && "negative chunk length");
     if ((size_t)hp->len.chunk > REMAINING) {
@@ -3207,7 +3219,7 @@ st105:
 	if ( ++p == pe )
 		goto _test_eof105;
 case 105:
-#line 3211 "pitchfork_http.c"
+#line 3223 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto st100;
 		case 13u: goto st106;
@@ -3437,7 +3449,7 @@ st114:
 	if ( ++p == pe )
 		goto _test_eof114;
 case 114:
-#line 3441 "pitchfork_http.c"
+#line 3453 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto st115;
 		case 10u: goto tr167;
@@ -3473,7 +3485,7 @@ st115:
 	if ( ++p == pe )
 		goto _test_eof115;
 case 115:
-#line 3477 "pitchfork_http.c"
+#line 3489 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto tr170;
 		case 10u: goto tr171;
@@ -3508,7 +3520,7 @@ st116:
 	if ( ++p == pe )
 		goto _test_eof116;
 case 116:
-#line 3512 "pitchfork_http.c"
+#line 3524 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 10u )
 		goto st114;
 	goto st0;
@@ -3520,7 +3532,7 @@ st117:
 	if ( ++p == pe )
 		goto _test_eof117;
 case 117:
-#line 3524 "pitchfork_http.c"
+#line 3536 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr176;
 		case 13u: goto tr177;
@@ -3533,7 +3545,7 @@ case 117:
 		goto st0;
 	goto st117;
 tr167:
-#line 505 "pitchfork_http.rl"
+#line 508 "pitchfork_http.rl"
 	{
     cs = http_parser_first_final;
     goto post_exec;
@@ -3543,7 +3555,7 @@ st124:
 	if ( ++p == pe )
 		goto _test_eof124;
 case 124:
-#line 3547 "pitchfork_http.c"
+#line 3559 "pitchfork_http.c"
 	goto st0;
 st118:
 	if ( ++p == pe )
@@ -3566,7 +3578,7 @@ st119:
 	if ( ++p == pe )
 		goto _test_eof119;
 case 119:
-#line 3570 "pitchfork_http.c"
+#line 3582 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 33u: goto tr178;
 		case 58u: goto tr179;
@@ -3603,7 +3615,7 @@ st120:
 	if ( ++p == pe )
 		goto _test_eof120;
 case 120:
-#line 3607 "pitchfork_http.c"
+#line 3619 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto tr180;
 		case 10u: goto tr181;
@@ -3622,7 +3634,7 @@ st121:
 	if ( ++p == pe )
 		goto _test_eof121;
 case 121:
-#line 3626 "pitchfork_http.c"
+#line 3638 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr185;
 		case 13u: goto tr186;
@@ -3763,7 +3775,7 @@ case 121:
 	_out: {}
 	}
 
-#line 582 "pitchfork_http.rl"
+#line 591 "pitchfork_http.rl"
 post_exec: /* "_out:" also goes here */
   if (hp->cs != http_parser_error)
     hp->cs = (short)cs;
@@ -4286,6 +4298,12 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
         rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_set_len(dst, 0);
+      if (hp->cs == http_parser_error || hp->len.chunk < 0) {
+        hp->cs = http_parser_error;
+        hp->len.chunk = 0;
+        hp->offset = 0;
+        parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+      }
       rb_str_modify_expand(dst, srclen); /* we can never copy more than srclen bytes */
 
       hp->s.dest_offset = 0;
@@ -4295,8 +4313,9 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
       consumed = hp->offset;
       hp->offset = 0;
       hp->cont = Qfalse;
-      if (hp->cs == http_parser_error)
+      if (hp->cs == http_parser_error) {
         parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+      }
 
       if (hp->s.dest_offset > consumed || (size_t)hp->s.dest_offset > rb_str_capacity(dst))
         rb_raise(rb_eRuntimeError, "destination buffer overflow");
