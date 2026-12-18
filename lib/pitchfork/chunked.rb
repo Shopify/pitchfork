@@ -83,8 +83,8 @@ module Pitchfork
           # even when the String's encoding says it is invalid.
           k = k.to_s.b
           v = v.to_s.b
-          next if HttpResponse::ILLEGAL_HEADER_VALUE.match?(k) || k.include?("\x7f")
-          next if HttpResponse::ILLEGAL_HEADER_VALUE.match?(v) || v.include?("\x7f")
+          next unless HttpResponse::VALID_HEADER_KEY.match?(k)
+          next if HttpResponse::ILLEGAL_HEADER_VALUE.match?(v)
 
           yield "#{k}: #{v}\r\n"
         end
@@ -118,11 +118,10 @@ module Pitchfork
          body.respond_to?(:each) && # body must be enumerable (i.e. non-streaming)
           chunkable_version?(env[Rack::SERVER_PROTOCOL]) &&
          !STATUS_WITH_NO_ENTITY_BODY.key?(status.to_i) &&
-         !headers[Rack::CONTENT_LENGTH] &&
-         !headers["transfer-encoding"]
+         !headers.each_key.any? { |k| k.casecmp?("content-length") || k.casecmp?("transfer-encoding") }
 
         headers["transfer-encoding"] = 'chunked'
-        if headers['trailer']
+        if headers.each_key.any? { |k| k.casecmp?("trailer") }
           response[2] = TrailerBody.new(body)
         else
           response[2] = Body.new(body)
