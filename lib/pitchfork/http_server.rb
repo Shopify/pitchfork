@@ -701,7 +701,9 @@ module Pitchfork
 
     def after_fork_internal
       @promotion_lock.at_fork
-      @control_socket[0].close_write # this is monitor-only, now
+      @control_socket[0].close unless @control_socket[0].to_io.closed? # monitor-only read end
+      @children&.each(&:close)
+      @children = nil
       @ready_pipe.close if @ready_pipe
       Pitchfork::Configurator::RACKUP.clear
       @ready_pipe = nil
@@ -838,6 +840,14 @@ module Pitchfork
         proc_name role: "(#{mold.version}.#{mold.generation}) mold", status: "init"
         mold.pid = Process.pid
         @promotion_lock.try_lock
+        @control_socket[0].close unless @control_socket[0].to_io.closed?
+        @children&.each(&:close)
+        @children = nil
+        @sig_queue.clear
+        @ready_pipe&.close
+        @ready_pipe = nil
+        Pitchfork::Configurator::RACKUP.clear
+        OpenSSL::Random.seed(rand.to_s) if defined?(OpenSSL::Random)
         mold.after_fork_in_child
         build_app!
         mold.start_promotion(@control_socket[1])
@@ -1122,6 +1132,8 @@ module Pitchfork
 
     def init_service_process(service)
       proc_name role: "(#{service.version}.#{service.generation}) service", status: "init"
+      @sig_queue.clear
+      @children = nil
       Pitchfork.close_listeners # Don't appear as listening to incoming requests
       register_child_and_exit_if_shutting_down(service)
       readers = [service]
