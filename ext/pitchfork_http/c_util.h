@@ -95,6 +95,9 @@ static off_t parse_length(const char *value, size_t length)
 {
   off_t rv;
 
+  if (length == 0)
+    return -1;
+
   for (rv = 0; length-- && rv >= 0; ++value) {
     if (*value >= '0' && *value <= '9')
       rv = step_incr(rv, *value, 10);

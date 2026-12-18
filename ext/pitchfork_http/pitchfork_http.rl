@@ -30,6 +30,7 @@ void init_pitchfork_memory_page(VALUE);
 #define UH_FL_TO_CLEAR 0x200
 #define UH_FL_RESSTART 0x400 /* for check_client_connection */
 #define UH_FL_HIJACK 0x800
+#define UH_FL_HASCL 0x1000
 
 /* all of these flags need to be set for keepalive to be supported */
 #define UH_FL_KEEPALIVE (UH_FL_KAVERSION | UH_FL_REQEOF | UH_FL_HASHEADER)
@@ -132,24 +133,47 @@ static inline VALUE stripped_str_new(const char *str, long len)
  * for HTTP/1.1 but needs to be explicitly enabled with HTTP/1.0
  * Additionally, we require GET/HEAD requests to support keepalive.
  */
+static int mem_case_eq(const char *buf, size_t len, const char *lower_lit, size_t lit_len)
+{
+  size_t i;
+  if (len != lit_len)
+    return 0;
+  for (i = 0; i < len; i++) {
+    char c = buf[i];
+    if (c >= 'A' && c <= 'Z')
+      c |= 0x20;
+    if (c != lower_lit[i])
+      return 0;
+  }
+  return 1;
+}
+
 static void hp_keepalive_connection(struct http_parser *hp, VALUE val)
 {
-  if (STR_CSTR_CASE_EQ(val, "keep-alive")) {
-    /* basically have HTTP/1.0 masquerade as HTTP/1.1+ */
-    HP_FL_SET(hp, KAVERSION);
-  } else if (STR_CSTR_CASE_EQ(val, "close")) {
-    /*
-     * it doesn't matter what HTTP version or request method we have,
-     * if a client says "Connection: close", we disable keepalive
-     */
-    HP_FL_UNSET(hp, KAVERSION);
-  } else {
-    /*
-     * client could've sent anything, ignore it for now.  Maybe
-     * "HP_FL_UNSET(hp, KAVERSION);" just in case?
-     * Raising an exception might be too mean...
-     */
+  const char *p = RSTRING_PTR(val);
+  const char *end = p + RSTRING_LEN(val);
+  int saw_keepalive = 0;
+
+  while (p < end) {
+    const char *comma = memchr(p, ',', (size_t)(end - p));
+    const char *tok_end = comma ? comma : end;
+    size_t tok_len;
+
+    while (p < tok_end && is_lws(*p)) p++;
+    while (tok_end > p && is_lws(tok_end[-1])) tok_end--;
+    tok_len = (size_t)(tok_end - p);
+
+    if (mem_case_eq(p, tok_len, "close", 5)) {
+      HP_FL_UNSET(hp, KAVERSION);
+      return;
+    } else if (mem_case_eq(p, tok_len, "keep-alive", 10)) {
+      saw_keepalive = 1;
+    }
+    p = comma ? comma + 1 : end;
   }
+
+  if (saw_keepalive)
+    HP_FL_SET(hp, KAVERSION);
 }
 
 static void
@@ -213,6 +237,7 @@ static void write_cont_value(struct http_parser *hp,
   }
 
   for (end = len - 1; end >= 0 && is_lws(vptr[end]); end--);
+  VALIDATE_MAX_LENGTH((size_t)cont_len + (size_t)(end + 1), FIELD_VALUE);
   rb_str_buf_cat(hp->cont, vptr, end + 1);
 }
 
@@ -239,6 +264,7 @@ static void write_value(VALUE self, struct http_parser *hp,
   VALUE v;
   VALUE e;
   int in_trailer = HP_FL_TEST(hp, INTRAILER);
+  int disallow_cont = 0;
 
   /* Reject ambiguous framing headers before normalizing dashes for Rack. */
   if (CONST_MEM_EQ("CONTENT_LENGTH", field, hp->s.field_len))
@@ -281,14 +307,21 @@ static void write_value(VALUE self, struct http_parser *hp,
     f = uncommon_field(field, flen);
   } else if (!in_trailer && f == g_http_connection) {
     hp_keepalive_connection(hp, v);
-  } else if (!in_trailer && f == g_content_length && !HP_FL_TEST(hp, CHUNKED)) {
-    if (hp->len.content)
+    disallow_cont = 1;
+  } else if (!in_trailer && f == g_content_length) {
+    off_t cl;
+    if (HP_FL_TEST(hp, HASCL))
       parser_raise(eHttpParserError, "Content-Length already set");
-    hp->len.content = parse_length(RSTRING_PTR(v), RSTRING_LEN(v));
-    if (hp->len.content < 0)
+    cl = parse_length(RSTRING_PTR(v), RSTRING_LEN(v));
+    if (cl < 0)
       parser_raise(eHttpParserError, "invalid Content-Length");
-    if (hp->len.content != 0)
-      HP_FL_SET(hp, HASBODY);
+    HP_FL_SET(hp, HASCL);
+    if (!HP_FL_TEST(hp, CHUNKED)) {
+      hp->len.content = cl;
+      if (cl != 0)
+        HP_FL_SET(hp, HASBODY);
+    }
+    disallow_cont = 1;
   } else if (!in_trailer && f == g_http_transfer_encoding) {
     if (is_chunked(v)) {
       if (HP_FL_TEST(hp, CHUNKED))
@@ -315,6 +348,7 @@ static void write_value(VALUE self, struct http_parser *hp,
        */
       parser_raise(eHttpParserError, "invalid Transfer-Encoding");
     }
+    disallow_cont = 1;
   } else if (!in_trailer && f == g_http_trailer) {
     HP_FL_SET(hp, HASTRAILER);
   } else {
@@ -332,7 +366,8 @@ static void write_value(VALUE self, struct http_parser *hp,
 
   e = rb_hash_aref(target, f);
   if (NIL_P(e)) {
-    RB_OBJ_WRITE(self, &hp->cont, rb_hash_aset(target, f, v));
+    VALUE stored = rb_hash_aset(target, f, v);
+    RB_OBJ_WRITE(self, &hp->cont, disallow_cont ? Qfalse : stored);
   } else if (!in_trailer && f == g_http_host) {
     /*
      * ignored, absolute URLs in REQUEST_URI take precedence over
@@ -340,8 +375,10 @@ static void write_value(VALUE self, struct http_parser *hp,
      */
     RB_OBJ_WRITE(self, &hp->cont, Qnil);
   } else {
+    VALUE appended;
     rb_str_buf_cat(e, ",", 1);
-    RB_OBJ_WRITE(self, &hp->cont, rb_str_buf_append(e, v));
+    appended = rb_str_buf_append(e, v);
+    RB_OBJ_WRITE(self, &hp->cont, disallow_cont ? Qfalse : appended);
   }
 }
 
@@ -562,7 +599,9 @@ static void set_url_scheme(VALUE env, VALUE *server_port)
         scheme = g_http;
       } else {
         long len = RSTRING_LEN(scheme);
-        if (len >= 5 && !memcmp(RSTRING_PTR(scheme), "https", 5)) {
+        const char *ptr = RSTRING_PTR(scheme);
+        if (len >= 5 && !memcmp(ptr, "https", 5) &&
+            (len == 5 || ptr[5] == ',' || is_lws(ptr[5]))) {
           if (len != 5)
             scheme = g_https;
           *server_port = g_port_443;

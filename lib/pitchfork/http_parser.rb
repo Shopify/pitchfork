@@ -142,7 +142,7 @@ module Pitchfork
 
     # called by ext/pitchfork_http/pitchfork_http.rl via rb_funcall
     def self.is_chunked?(v) # :nodoc:
-      vals = v.split(',')
+      vals = v.split(',', -1)
       vals.each do |val|
         val.strip!
         val.downcase!
