@@ -30,10 +30,6 @@ module Pitchfork
       PAGES.each { |p| p.close_on_exec = close_on_exec }
     end
 
-    def close_on_exec=(close_on_exec)
-      PAGES.each { |p| p.close_on_exec = close_on_exec }
-    end
-
     READY_FLAG = 1 << 0
     BUSY_FLAG = 1 << 1
     DEADLINE_SHIFT = 2

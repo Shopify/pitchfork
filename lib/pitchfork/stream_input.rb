@@ -86,11 +86,17 @@ module Pitchfork
         read_all(rv = ''.b)
         return rv.empty? ? nil : rv
       end
-      re = /\A(.*?#{Regexp.escape(sep)})/
+      sep = sep.b
+      sep_len = sep.bytesize
+      search_from = 0
 
       begin
-        @rbuf.sub!(re, ''.b) and return $1
+        if (idx = @rbuf.index(sep, search_from))
+          return @rbuf.slice!(0, idx + sep_len)
+        end
         return @rbuf.empty? ? nil : @rbuf.slice!(0, @rbuf.size) if eof?
+        search_from = @rbuf.bytesize - sep_len + 1
+        search_from = 0 if search_from < 0
         @socket.readpartial(@@io_chunk_size, @buf) or eof!
         filter_body(once = ''.b, @buf)
         @rbuf << once

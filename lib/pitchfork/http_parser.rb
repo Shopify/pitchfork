@@ -19,7 +19,7 @@ module Pitchfork
       "SERVER_SOFTWARE" => "Pitchfork #{Pitchfork::Const::UNICORN_VERSION}"
     }
 
-    NULL_IO = StringIO.new.binmode
+    NULL_IO = StringIO.new(''.b, File::RDONLY).binmode
 
     # :stopdoc:
     HTTP_RESPONSE_START = [ 'HTTP', '/1.1 ' ]
