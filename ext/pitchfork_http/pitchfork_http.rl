@@ -86,7 +86,7 @@ static inline unsigned int ulong2uint(unsigned long n)
   return i;
 }
 
-#define REMAINING (unsigned long)(pe - p)
+#define REMAINING (unsigned long)(pe > p ? (pe - p) : 0)
 #define LEN(AT, FPC) (ulong2uint(FPC - buffer) - hp->AT)
 #define MARK(M,FPC) (hp->M = ulong2uint((FPC) - buffer))
 #define PTR_TO(F) (buffer + hp->F)
@@ -535,7 +535,11 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
   if (cs == http_parser_first_final)
     return;
 
-  assert(off <= len && "offset past end of buffer");
+  if (off > len) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
+    parser_raise(eHttpParserError, "offset past end of buffer");
+  }
 
   p = buffer+off;
   pe = buffer+len;
@@ -989,6 +993,11 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
 
   if (HP_FL_TEST(hp, CHUNKED)) {
     if (!chunked_eof(hp)) {
+      unsigned int consumed;
+
+      /* Ensure src is mutable before mutating chunked parser state (INCHUNK/offset). */
+      if (srclen > 0)
+        rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_set_len(dst, 0);
       rb_str_modify_expand(dst, srclen); /* we can never copy more than srclen bytes */
@@ -997,18 +1006,20 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
       RB_OBJ_WRITE(self, &hp->cont, dst);
       RB_OBJ_WRITE(self, &hp->buf, src);
       http_parser_execute(self, hp, RSTRING_PTR(src), srclen);
+      consumed = hp->offset;
+      hp->offset = 0;
+      hp->cont = Qfalse;
       if (hp->cs == http_parser_error)
         parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
 
-      assert(hp->s.dest_offset <= hp->offset &&
-             "destination buffer overflow");
+      if (hp->s.dest_offset > consumed || (size_t)hp->s.dest_offset > rb_str_capacity(dst))
+        rb_raise(rb_eRuntimeError, "destination buffer overflow");
       /*
        * set the decoded length before advance_str can allocate: GC
        * compaction may re-embed dst and only copies its logical length
        */
       rb_str_set_len(dst, hp->s.dest_offset);
-      hp->cont = Qfalse;
-      advance_str(src, hp->offset);
+      advance_str(src, consumed);
 
       if (RSTRING_LEN(dst) == 0 && chunked_eof(hp)) {
         assert(hp->len.chunk == 0 && "chunk at EOF but more to parse");
@@ -1022,6 +1033,8 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
     if (hp->len.content > 0) {
       long nr = MIN(srclen, hp->len.content);
 
+      if (srclen > 0)
+        rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_resize(dst, nr);
       /*

@@ -88,7 +88,7 @@ static inline unsigned int ulong2uint(unsigned long n)
   return i;
 }
 
-#define REMAINING (unsigned long)(pe - p)
+#define REMAINING (unsigned long)(pe > p ? (pe - p) : 0)
 #define LEN(AT, FPC) (ulong2uint(FPC - buffer) - hp->AT)
 #define MARK(M,FPC) (hp->M = ulong2uint((FPC) - buffer))
 #define PTR_TO(F) (buffer + hp->F)
@@ -457,7 +457,11 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
   if (cs == http_parser_first_final)
     return;
 
-  assert(off <= len && "offset past end of buffer");
+  if (off > len) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
+    parser_raise(eHttpParserError, "offset past end of buffer");
+  }
 
   p = buffer+off;
   pe = buffer+len;
@@ -470,7 +474,7 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
     goto skip_chunk_data_hack;
   }
   
-#line 474 "pitchfork_http.c"
+#line 478 "pitchfork_http.c"
 	{
 	if ( p == pe )
 		goto _test_eof;
@@ -512,7 +516,7 @@ st2:
 	if ( ++p == pe )
 		goto _test_eof2;
 case 2:
-#line 516 "pitchfork_http.c"
+#line 520 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr3;
 		case 33u: goto st49;
@@ -545,7 +549,7 @@ st3:
 	if ( ++p == pe )
 		goto _test_eof3;
 case 3:
-#line 549 "pitchfork_http.c"
+#line 553 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 42u: goto tr5;
 		case 47u: goto tr6;
@@ -561,7 +565,7 @@ st4:
 	if ( ++p == pe )
 		goto _test_eof4;
 case 4:
-#line 565 "pitchfork_http.c"
+#line 569 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr8;
 		case 35u: goto tr9;
@@ -660,7 +664,7 @@ st5:
 	if ( ++p == pe )
 		goto _test_eof5;
 case 5:
-#line 664 "pitchfork_http.c"
+#line 668 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 72u )
 		goto tr10;
 	goto st0;
@@ -672,7 +676,7 @@ st6:
 	if ( ++p == pe )
 		goto _test_eof6;
 case 6:
-#line 676 "pitchfork_http.c"
+#line 680 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 84u )
 		goto st7;
 	goto st0;
@@ -759,7 +763,7 @@ st14:
 	if ( ++p == pe )
 		goto _test_eof14;
 case 14:
-#line 763 "pitchfork_http.c"
+#line 767 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto st15;
 		case 10u: goto tr21;
@@ -795,7 +799,7 @@ st15:
 	if ( ++p == pe )
 		goto _test_eof15;
 case 15:
-#line 799 "pitchfork_http.c"
+#line 803 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto tr24;
 		case 10u: goto tr25;
@@ -834,7 +838,7 @@ st16:
 	if ( ++p == pe )
 		goto _test_eof16;
 case 16:
-#line 838 "pitchfork_http.c"
+#line 842 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 10u )
 		goto st14;
 	goto st0;
@@ -846,7 +850,7 @@ st17:
 	if ( ++p == pe )
 		goto _test_eof17;
 case 17:
-#line 850 "pitchfork_http.c"
+#line 854 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr30;
 		case 13u: goto tr31;
@@ -1086,7 +1090,7 @@ st122:
 	if ( ++p == pe )
 		goto _test_eof122;
 case 122:
-#line 1090 "pitchfork_http.c"
+#line 1094 "pitchfork_http.c"
 	goto st0;
 tr105:
 #line 426 "pitchfork_http.rl"
@@ -1181,7 +1185,7 @@ st18:
 	if ( ++p == pe )
 		goto _test_eof18;
 case 18:
-#line 1185 "pitchfork_http.c"
+#line 1189 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 10u )
 		goto tr21;
 	goto st0;
@@ -1199,7 +1203,7 @@ st19:
 	if ( ++p == pe )
 		goto _test_eof19;
 case 19:
-#line 1203 "pitchfork_http.c"
+#line 1207 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 33u: goto tr32;
 		case 58u: goto tr33;
@@ -1236,7 +1240,7 @@ st20:
 	if ( ++p == pe )
 		goto _test_eof20;
 case 20:
-#line 1240 "pitchfork_http.c"
+#line 1244 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto tr34;
 		case 10u: goto tr35;
@@ -1255,7 +1259,7 @@ st21:
 	if ( ++p == pe )
 		goto _test_eof21;
 case 21:
-#line 1259 "pitchfork_http.c"
+#line 1263 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr39;
 		case 13u: goto tr40;
@@ -1344,7 +1348,7 @@ st22:
 	if ( ++p == pe )
 		goto _test_eof22;
 case 22:
-#line 1348 "pitchfork_http.c"
+#line 1352 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr41;
 		case 35u: goto st0;
@@ -1362,7 +1366,7 @@ st23:
 	if ( ++p == pe )
 		goto _test_eof23;
 case 23:
-#line 1366 "pitchfork_http.c"
+#line 1370 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr44;
 		case 35u: goto st0;
@@ -1380,7 +1384,7 @@ st24:
 	if ( ++p == pe )
 		goto _test_eof24;
 case 24:
-#line 1384 "pitchfork_http.c"
+#line 1388 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) < 65u ) {
 		if ( 48u <= ( (unsigned char)*p) && ( (unsigned char)*p) <= 57u )
 			goto st25;
@@ -1417,7 +1421,7 @@ st26:
 	if ( ++p == pe )
 		goto _test_eof26;
 case 26:
-#line 1421 "pitchfork_http.c"
+#line 1425 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr48;
 		case 35u: goto tr50;
@@ -1469,7 +1473,7 @@ st29:
 	if ( ++p == pe )
 		goto _test_eof29;
 case 29:
-#line 1473 "pitchfork_http.c"
+#line 1477 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr54;
 		case 35u: goto tr56;
@@ -1487,7 +1491,7 @@ st30:
 	if ( ++p == pe )
 		goto _test_eof30;
 case 30:
-#line 1491 "pitchfork_http.c"
+#line 1495 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr58;
 		case 35u: goto tr60;
@@ -1505,7 +1509,7 @@ st31:
 	if ( ++p == pe )
 		goto _test_eof31;
 case 31:
-#line 1509 "pitchfork_http.c"
+#line 1513 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) < 65u ) {
 		if ( 48u <= ( (unsigned char)*p) && ( (unsigned char)*p) <= 57u )
 			goto st32;
@@ -1538,7 +1542,7 @@ st33:
 	if ( ++p == pe )
 		goto _test_eof33;
 case 33:
-#line 1542 "pitchfork_http.c"
+#line 1546 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 84u: goto tr63;
 		case 116u: goto tr63;
@@ -1552,7 +1556,7 @@ st34:
 	if ( ++p == pe )
 		goto _test_eof34;
 case 34:
-#line 1556 "pitchfork_http.c"
+#line 1560 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 84u: goto tr64;
 		case 116u: goto tr64;
@@ -1566,7 +1570,7 @@ st35:
 	if ( ++p == pe )
 		goto _test_eof35;
 case 35:
-#line 1570 "pitchfork_http.c"
+#line 1574 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 80u: goto tr65;
 		case 112u: goto tr65;
@@ -1580,7 +1584,7 @@ st36:
 	if ( ++p == pe )
 		goto _test_eof36;
 case 36:
-#line 1584 "pitchfork_http.c"
+#line 1588 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 58u: goto tr66;
 		case 83u: goto tr67;
@@ -1597,7 +1601,7 @@ st37:
 	if ( ++p == pe )
 		goto _test_eof37;
 case 37:
-#line 1601 "pitchfork_http.c"
+#line 1605 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 47u )
 		goto st38;
 	goto st0;
@@ -1692,7 +1696,7 @@ st43:
 	if ( ++p == pe )
 		goto _test_eof43;
 case 43:
-#line 1696 "pitchfork_http.c"
+#line 1700 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 37u: goto st41;
 		case 47u: goto tr76;
@@ -1751,7 +1755,7 @@ st45:
 	if ( ++p == pe )
 		goto _test_eof45;
 case 45:
-#line 1755 "pitchfork_http.c"
+#line 1759 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 37u: goto st41;
 		case 47u: goto st0;
@@ -1836,7 +1840,7 @@ st48:
 	if ( ++p == pe )
 		goto _test_eof48;
 case 48:
-#line 1840 "pitchfork_http.c"
+#line 1844 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 58u )
 		goto tr66;
 	goto st0;
@@ -2359,7 +2363,7 @@ st68:
 	if ( ++p == pe )
 		goto _test_eof68;
 case 68:
-#line 2363 "pitchfork_http.c"
+#line 2367 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 32u: goto tr3;
 		case 33u: goto st49;
@@ -2450,7 +2454,7 @@ st71:
 	if ( ++p == pe )
 		goto _test_eof71;
 case 71:
-#line 2454 "pitchfork_http.c"
+#line 2458 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 42u: goto tr101;
 		case 47u: goto tr102;
@@ -2466,7 +2470,7 @@ st72:
 	if ( ++p == pe )
 		goto _test_eof72;
 case 72:
-#line 2470 "pitchfork_http.c"
+#line 2474 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr104;
 		case 13u: goto tr105;
@@ -2551,7 +2555,7 @@ st73:
 	if ( ++p == pe )
 		goto _test_eof73;
 case 73:
-#line 2555 "pitchfork_http.c"
+#line 2559 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr107;
 		case 13u: goto tr108;
@@ -2571,7 +2575,7 @@ st74:
 	if ( ++p == pe )
 		goto _test_eof74;
 case 74:
-#line 2575 "pitchfork_http.c"
+#line 2579 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr111;
 		case 13u: goto tr112;
@@ -2591,7 +2595,7 @@ st75:
 	if ( ++p == pe )
 		goto _test_eof75;
 case 75:
-#line 2595 "pitchfork_http.c"
+#line 2599 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) < 65u ) {
 		if ( 48u <= ( (unsigned char)*p) && ( (unsigned char)*p) <= 57u )
 			goto st76;
@@ -2628,7 +2632,7 @@ st77:
 	if ( ++p == pe )
 		goto _test_eof77;
 case 77:
-#line 2632 "pitchfork_http.c"
+#line 2636 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr116;
 		case 13u: goto tr117;
@@ -2682,7 +2686,7 @@ st80:
 	if ( ++p == pe )
 		goto _test_eof80;
 case 80:
-#line 2686 "pitchfork_http.c"
+#line 2690 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr123;
 		case 13u: goto tr124;
@@ -2702,7 +2706,7 @@ st81:
 	if ( ++p == pe )
 		goto _test_eof81;
 case 81:
-#line 2706 "pitchfork_http.c"
+#line 2710 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr128;
 		case 13u: goto tr129;
@@ -2722,7 +2726,7 @@ st82:
 	if ( ++p == pe )
 		goto _test_eof82;
 case 82:
-#line 2726 "pitchfork_http.c"
+#line 2730 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) < 65u ) {
 		if ( 48u <= ( (unsigned char)*p) && ( (unsigned char)*p) <= 57u )
 			goto st83;
@@ -2755,7 +2759,7 @@ st84:
 	if ( ++p == pe )
 		goto _test_eof84;
 case 84:
-#line 2759 "pitchfork_http.c"
+#line 2763 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 84u: goto tr134;
 		case 116u: goto tr134;
@@ -2769,7 +2773,7 @@ st85:
 	if ( ++p == pe )
 		goto _test_eof85;
 case 85:
-#line 2773 "pitchfork_http.c"
+#line 2777 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 84u: goto tr135;
 		case 116u: goto tr135;
@@ -2783,7 +2787,7 @@ st86:
 	if ( ++p == pe )
 		goto _test_eof86;
 case 86:
-#line 2787 "pitchfork_http.c"
+#line 2791 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 80u: goto tr136;
 		case 112u: goto tr136;
@@ -2797,7 +2801,7 @@ st87:
 	if ( ++p == pe )
 		goto _test_eof87;
 case 87:
-#line 2801 "pitchfork_http.c"
+#line 2805 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 58u: goto tr137;
 		case 83u: goto tr138;
@@ -2814,7 +2818,7 @@ st88:
 	if ( ++p == pe )
 		goto _test_eof88;
 case 88:
-#line 2818 "pitchfork_http.c"
+#line 2822 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 47u )
 		goto st89;
 	goto st0;
@@ -2909,7 +2913,7 @@ st94:
 	if ( ++p == pe )
 		goto _test_eof94;
 case 94:
-#line 2913 "pitchfork_http.c"
+#line 2917 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 37u: goto st92;
 		case 47u: goto tr147;
@@ -2968,7 +2972,7 @@ st96:
 	if ( ++p == pe )
 		goto _test_eof96;
 case 96:
-#line 2972 "pitchfork_http.c"
+#line 2976 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 37u: goto st92;
 		case 47u: goto st0;
@@ -3053,7 +3057,7 @@ st99:
 	if ( ++p == pe )
 		goto _test_eof99;
 case 99:
-#line 3057 "pitchfork_http.c"
+#line 3061 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 58u )
 		goto tr137;
 	goto st0;
@@ -3084,7 +3088,7 @@ st101:
 	if ( ++p == pe )
 		goto _test_eof101;
 case 101:
-#line 3088 "pitchfork_http.c"
+#line 3092 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr153;
 		case 13u: goto st102;
@@ -3115,7 +3119,7 @@ st123:
 	if ( ++p == pe )
 		goto _test_eof123;
 case 123:
-#line 3119 "pitchfork_http.c"
+#line 3123 "pitchfork_http.c"
 	goto st0;
 st102:
 	if ( ++p == pe )
@@ -3136,7 +3140,7 @@ st103:
 	if ( ++p == pe )
 		goto _test_eof103;
 case 103:
-#line 3140 "pitchfork_http.c"
+#line 3144 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto st104;
 		case 13u: goto st107;
@@ -3176,7 +3180,7 @@ st105:
 	if ( ++p == pe )
 		goto _test_eof105;
 case 105:
-#line 3180 "pitchfork_http.c"
+#line 3184 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto st100;
 		case 13u: goto st106;
@@ -3406,7 +3410,7 @@ st114:
 	if ( ++p == pe )
 		goto _test_eof114;
 case 114:
-#line 3410 "pitchfork_http.c"
+#line 3414 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto st115;
 		case 10u: goto tr167;
@@ -3442,7 +3446,7 @@ st115:
 	if ( ++p == pe )
 		goto _test_eof115;
 case 115:
-#line 3446 "pitchfork_http.c"
+#line 3450 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto tr170;
 		case 10u: goto tr171;
@@ -3477,7 +3481,7 @@ st116:
 	if ( ++p == pe )
 		goto _test_eof116;
 case 116:
-#line 3481 "pitchfork_http.c"
+#line 3485 "pitchfork_http.c"
 	if ( ( (unsigned char)*p) == 10u )
 		goto st114;
 	goto st0;
@@ -3489,7 +3493,7 @@ st117:
 	if ( ++p == pe )
 		goto _test_eof117;
 case 117:
-#line 3493 "pitchfork_http.c"
+#line 3497 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr176;
 		case 13u: goto tr177;
@@ -3512,7 +3516,7 @@ st124:
 	if ( ++p == pe )
 		goto _test_eof124;
 case 124:
-#line 3516 "pitchfork_http.c"
+#line 3520 "pitchfork_http.c"
 	goto st0;
 st118:
 	if ( ++p == pe )
@@ -3535,7 +3539,7 @@ st119:
 	if ( ++p == pe )
 		goto _test_eof119;
 case 119:
-#line 3539 "pitchfork_http.c"
+#line 3543 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 33u: goto tr178;
 		case 58u: goto tr179;
@@ -3572,7 +3576,7 @@ st120:
 	if ( ++p == pe )
 		goto _test_eof120;
 case 120:
-#line 3576 "pitchfork_http.c"
+#line 3580 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 9u: goto tr180;
 		case 10u: goto tr181;
@@ -3591,7 +3595,7 @@ st121:
 	if ( ++p == pe )
 		goto _test_eof121;
 case 121:
-#line 3595 "pitchfork_http.c"
+#line 3599 "pitchfork_http.c"
 	switch( ( (unsigned char)*p) ) {
 		case 10u: goto tr185;
 		case 13u: goto tr186;
@@ -3732,7 +3736,7 @@ case 121:
 	_out: {}
 	}
 
-#line 551 "pitchfork_http.rl"
+#line 555 "pitchfork_http.rl"
 post_exec: /* "_out:" also goes here */
   if (hp->cs != http_parser_error)
     hp->cs = (short)cs;
@@ -4174,6 +4178,11 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
 
   if (HP_FL_TEST(hp, CHUNKED)) {
     if (!chunked_eof(hp)) {
+      unsigned int consumed;
+
+      /* Ensure src is mutable before mutating chunked parser state (INCHUNK/offset). */
+      if (srclen > 0)
+        rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_set_len(dst, 0);
       rb_str_modify_expand(dst, srclen); /* we can never copy more than srclen bytes */
@@ -4182,18 +4191,20 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
       RB_OBJ_WRITE(self, &hp->cont, dst);
       RB_OBJ_WRITE(self, &hp->buf, src);
       http_parser_execute(self, hp, RSTRING_PTR(src), srclen);
+      consumed = hp->offset;
+      hp->offset = 0;
+      hp->cont = Qfalse;
       if (hp->cs == http_parser_error)
         parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
 
-      assert(hp->s.dest_offset <= hp->offset &&
-             "destination buffer overflow");
+      if (hp->s.dest_offset > consumed || (size_t)hp->s.dest_offset > rb_str_capacity(dst))
+        rb_raise(rb_eRuntimeError, "destination buffer overflow");
       /*
        * set the decoded length before advance_str can allocate: GC
        * compaction may re-embed dst and only copies its logical length
        */
       rb_str_set_len(dst, hp->s.dest_offset);
-      hp->cont = Qfalse;
-      advance_str(src, hp->offset);
+      advance_str(src, consumed);
 
       if (RSTRING_LEN(dst) == 0 && chunked_eof(hp)) {
         assert(hp->len.chunk == 0 && "chunk at EOF but more to parse");
@@ -4207,6 +4218,8 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
     if (hp->len.content > 0) {
       long nr = MIN(srclen, hp->len.content);
 
+      if (srclen > 0)
+        rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_resize(dst, nr);
       /*
