@@ -82,7 +82,15 @@ module Pitchfork
       @children.fetch(pid)
     end
 
+    def include?(pid)
+      @children.key?(pid)
+    end
+
     def update(message)
+      unless message.pid.is_a?(Integer) && message.pid > 0
+        return nil
+      end
+
       case message
       when Message::MoldSpawned
         # The initial mold PID is already known
@@ -93,7 +101,7 @@ module Pitchfork
         @children[mold.pid] = mold
         return mold
       when Message::ServiceSpawned
-        service = @service
+        service = @service or return nil
         service.update(message)
         @children[service.pid] = service
         return service
