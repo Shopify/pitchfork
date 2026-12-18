@@ -11,7 +11,7 @@ Gem::Specification.new do |s|
   s.description = File.read('README.md').split("\n\n")[1]
   s.extensions = %w(ext/pitchfork_http/extconf.rb)
   s.files = Dir.chdir(File.expand_path('..', __FILE__)) do
-    %x(git ls-files -z).split("\x0").reject { |f| f.match(%r{^(test|spec|features|bin|\.)/}) }
+    %x(git ls-files -z lib exe ext CHANGELOG.md COPYING LICENSE README.md).split("\x0")
   end
   s.bindir = "exe"
   s.executables = s.files.grep(%r{^exe/}) { |f| File.basename(f) }
