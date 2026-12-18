@@ -16,7 +16,9 @@ module Pitchfork
     def at_fork
       @owned = false
       @file.close
-      @file = File.open(@file.path, "w")
+      flags = File::RDONLY
+      flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+      @file = File.open(@file.path, flags)
       nil
     end
 

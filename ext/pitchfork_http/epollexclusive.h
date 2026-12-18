@@ -40,14 +40,15 @@ static int rb_io_descriptor(VALUE io)
 static VALUE prep_readers(VALUE cls, VALUE readers, VALUE exclusive)
 {
 	long i;
-	int epfd = epoll_create1(EPOLL_CLOEXEC);
+	int epfd;
 	VALUE epio;
 
+	Check_Type(readers, T_ARRAY);
+	epfd = epoll_create1(EPOLL_CLOEXEC);
 	if (epfd < 0) rb_sys_fail("epoll_create1");
 
 	epio = rb_funcall(cls, rb_intern("for_fd"), 1, INT2NUM(epfd));
 
-	Check_Type(readers, T_ARRAY);
 	for (i = 0; i < RARRAY_LEN(readers); i++) {
 		int rc;
 		struct epoll_event e;
@@ -77,7 +78,7 @@ static VALUE prep_readers(VALUE cls, VALUE readers, VALUE exclusive)
 #if USE_EPOLL
 struct ep_wait {
 	struct epoll_event event;
-	VALUE io;
+	int fd;
 	int timeout_msec;
 };
 
@@ -91,7 +92,7 @@ static void *do_wait(void *ptr) /* runs w/o GVL */
 	 * at-a-time (c.f. fs/eventpoll.c in linux.git, it's quite
 	 * easy-to-understand for anybody familiar with Ruby C).
 	 */
-	return (void *)(long)epoll_wait(rb_io_descriptor(epw->io), &epw->event, 1,
+	return (void *)(long)epoll_wait(epw->fd, &epw->event, 1,
 					epw->timeout_msec);
 }
 
@@ -101,14 +102,17 @@ static VALUE
 get_readers(VALUE epio, VALUE ready, VALUE readers, VALUE timeout_msec)
 {
 	struct ep_wait epw;
+	VALUE io;
 	long n;
 
 	Check_Type(ready, T_ARRAY);
 	Check_Type(readers, T_ARRAY);
-	epw.io = rb_io_get_io(epio);
+	io = rb_io_get_io(epio);
+	/* Extract descriptor while holding the GVL; rb_io_descriptor can raise. */
+	epw.fd = rb_io_descriptor(io);
 	epw.timeout_msec = NUM2INT(timeout_msec);
 	n = (long)rb_thread_call_without_gvl(do_wait, &epw, RUBY_UBF_IO, NULL);
-	RB_GC_GUARD(epw.io);
+	RB_GC_GUARD(io);
 	if (n < 0) {
 		if (errno != EINTR) rb_sys_fail("epoll_wait");
 	} else if (n > 0) { /* maxevents is hardcoded to 1 */

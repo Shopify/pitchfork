@@ -109,16 +109,38 @@ module Pitchfork
     end
 
     def update(message)
-      message.class.members.each do |member|
-        send("#{member}=", message.public_send(member))
-      end
-
       case message
+      when Message::WorkerSpawned
+        self.nr = message.nr
+        self.pid = message.pid
+        self.generation = message.generation
+        self.version = message.version
+        self.pipe = message.pipe
       when Message::MoldSpawned
+        self.nr = message.nr
+        self.pid = message.pid
+        self.generation = message.generation
+        self.version = message.version
+        self.pipe = message.pipe
         @state_drop = SharedMemory.mold_promotion_state
       when Message::MoldReady
+        self.pid = message.pid
         @mold_ready = true
         @state_drop = SharedMemory.mold_state
+      when Message::ServiceSpawned
+        self.pid = message.pid
+        self.generation = message.generation
+        self.version = message.version
+        self.pipe = message.pipe
+      when Message::WorkerReady
+        self.nr = message.nr
+        self.pid = message.pid
+      when Message::ServiceReady
+        self.pid = message.pid
+      when Message::PromoteWorker
+        self.generation = message.generation
+      else
+        raise ArgumentError, "unexpected message: #{message.class}"
       end
     end
 
@@ -237,6 +259,7 @@ module Pitchfork
     end
 
     def hard_kill(sig)
+      raise ArgumentError, "invalid child pid: #{pid.inspect}" unless pid.is_a?(Integer) && pid > 0
       Process.kill(sig, pid)
     end
 
@@ -252,7 +275,7 @@ module Pitchfork
           return false
         when Message::SoftKill
           # trigger the signal handler
-          fake_sig(buf.signum)
+          fake_sig(buf.signum) if buf.signum.is_a?(Integer) && buf.signum > 0
           # keep looping, more signals may be queued
         when Message
           return buf

@@ -4,6 +4,8 @@
 # :stopdoc:
 module Pitchfork
   class MessageSocket
+    PASSCRED_AVAILABLE = Socket.const_defined?(:SO_PASSCRED) && Socket.const_defined?(:SCM_CREDENTIALS)
+
     class << self
       def for_fd(fd)
         new(UNIXSocket.for_fd(fd))
@@ -23,6 +25,17 @@ module Pitchfork
     def initialize(socket)
       raise ArgumentError, "expected a socket, got: #{socket.inspect}" unless socket
       @socket = socket
+      @credentials_enabled = false
+    end
+
+    def enable_credentials!
+      return false unless PASSCRED_AVAILABLE
+      @socket.setsockopt(:SOL_SOCKET, :SO_PASSCRED, 1)
+      @credentials_enabled = true
+    end
+
+    def credentials_enabled?
+      @credentials_enabled
     end
 
     def to_io
@@ -79,10 +92,11 @@ module Pitchfork
       )
     end
 
-    def recvmsg_nonblock(exception: true)
+    def recvmsg_nonblock(exception: true, with_sender_pid: false)
       case message = @socket.recvmsg_nonblock(scm_rights: true, exception: exception)
       when Array
-        load_message(message)
+        decoded, sender_pid = load_message(message)
+        with_sender_pid ? [decoded, sender_pid] : decoded
       else
         message
       end
@@ -107,21 +121,29 @@ module Pitchfork
     MARSHAL_PREFIX = (Marshal::MAJOR_VERSION.chr << Marshal::MINOR_VERSION.chr).freeze
 
     def load_message(message)
-      payload, _, _, data = message
+      payload, _, _, *controls = message
+      fds = []
+      sender_pid = nil
+      controls.each do |cmsg|
+        if cmsg.cmsg_is?(:SOCKET, :RIGHTS)
+          fds.concat(cmsg.unix_rights)
+        elsif PASSCRED_AVAILABLE && cmsg.cmsg_is?(:SOCKET, :CREDENTIALS)
+          sender_pid = cmsg.data.unpack1("i_") if cmsg.data.bytesize >= 4
+        end
+      end
 
       if payload.empty?
         # EOF: Ruby return an empty packet on closed connection
         # https://bugs.ruby-lang.org/issues/19012
-        return nil
+        return [nil, sender_pid]
       end
 
       unless payload.start_with?(MARSHAL_PREFIX)
-        return payload
+        return [payload, sender_pid]
       end
 
       klass, *args = Marshal.load(payload)
       field_count = klass.members.length
-      fds = data&.unix_rights
 
       if args.length > field_count
         args.slice!(field_count, args.length).each do |arg|
@@ -139,7 +161,7 @@ module Pitchfork
         end
       end
 
-      klass.new(*args)
+      [klass.new(*args), sender_pid]
     end
 
     def dump_message(message)

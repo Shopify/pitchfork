@@ -5,7 +5,7 @@ module Pitchfork
     attr_reader :rss, :pss, :shared_memory
 
     def initialize(pid)
-      @pid = pid
+      @pid = Integer(pid)
       update
     end
 

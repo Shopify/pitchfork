@@ -19,7 +19,7 @@ module Pitchfork
       "SERVER_SOFTWARE" => "Pitchfork #{Pitchfork::Const::UNICORN_VERSION}"
     }
 
-    NULL_IO = StringIO.new.binmode
+    NULL_IO = StringIO.new(''.b, File::RDONLY).binmode
 
     # :stopdoc:
     HTTP_RESPONSE_START = [ 'HTTP', '/1.1 ' ]
@@ -142,7 +142,7 @@ module Pitchfork
 
     # called by ext/pitchfork_http/pitchfork_http.rl via rb_funcall
     def self.is_chunked?(v) # :nodoc:
-      vals = v.split(',')
+      vals = v.split(',', -1)
       vals.each do |val|
         val.strip!
         val.downcase!

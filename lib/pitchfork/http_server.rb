@@ -140,6 +140,7 @@ module Pitchfork
       @control_socket = []
       @children = Children.new
       @sig_queue = [] # signal queue used for self-piping
+      @spawned_pids = {}
       @pid = nil
 
       # we try inheriting listeners first, so we bind them later.
@@ -203,6 +204,7 @@ module Pitchfork
       else
         @control_socket.replace(Pitchfork.socketpair)
       end
+      @control_socket[0].enable_credentials!
       Info.keep_ios(@control_socket)
       @monitor_pid = $$
 
@@ -422,16 +424,23 @@ module Pitchfork
           logger.info("reaped unknown subprocess #{message.status.inspect}")
         end
       when Message::WorkerSpawned, Message::MoldSpawned, Message::ServiceSpawned
+        unless valid_spawned_message?(message)
+          logger.error("rejecting invalid spawn message #{message.inspect}")
+          message.pipe.close if message.pipe.is_a?(IO) && !message.pipe.closed?
+          return
+        end
         if worker = @children.update(message)
           logger.info("#{worker.to_log} spawned")
         else
-          logger.error("worker=#{message.nr} gen=#{message.version}.#{message.generation} pid=#{message.pid} spawned but slot is taken (abandoned worker?), killing")
+          nr = message.respond_to?(:nr) ? message.nr : nil
+          logger.error("worker=#{nr} gen=#{message.version}.#{message.generation} pid=#{message.pid} spawned but slot is taken (abandoned worker?), killing")
 
           # Send SIGINT for immediate shutdown so that shared state isn't reset on exit.
           MessageSocket.new(message.pipe).try_send_message(Message::SoftKill.new(Signal.list.fetch("INT")))
           message.pipe.close
         end
       when Message::MoldReady
+        return unless message.pid.is_a?(Integer) && message.pid > 0
         unless new_mold = @children.update(message)
           logger.info("mold pid=#{message.pid} ready but already reaped, ignoring")
           return
@@ -457,6 +466,7 @@ module Pitchfork
           safe_run_callback(@after_child_ready, "after_child_ready", self, new_mold)
         end
       when Message::WorkerReady, Message::ServiceReady
+        return unless message.pid.is_a?(Integer) && message.pid > 0
         @consecutive_spawn_errors = 0
         child = @children.fetch(message.pid) rescue nil
         safe_run_callback(@after_child_ready, "after_child_ready", self, child) if child
@@ -547,12 +557,76 @@ module Pitchfork
     # wait for a signal handler to wake us up and then consume the pipe
     def monitor_sleep(sec)
       @control_socket[0].wait(sec) or return
-      case message = @control_socket[0].recvmsg_nonblock(exception: false)
-      when :wait_readable, NOOP
-        nil
-      else
-        @sig_queue << message
+      result = @control_socket[0].recvmsg_nonblock(exception: false, with_sender_pid: true)
+      return unless result.is_a?(Array)
+
+      message, sender_pid = result
+      return if message == NOOP
+
+      if @control_socket[0].credentials_enabled? && !valid_sender_credentials?(message, sender_pid)
+        logger.error("rejecting control message with mismatched sender pid=#{sender_pid.inspect}: #{message.inspect}")
+        if message.respond_to?(:pipe) && message.pipe.is_a?(IO) && !message.pipe.closed?
+          message.pipe.close
+        end
+        return
       end
+
+      @sig_queue << message
+    end
+
+    def valid_sender_credentials?(message, sender_pid)
+      return true unless message.is_a?(Message)
+      return false unless sender_pid.is_a?(Integer) && sender_pid > 0
+
+      case message
+      when Message::ProcessReaped
+        sender_pid == Process.pid
+      when Message::WorkerSpawned, Message::MoldSpawned, Message::ServiceSpawned,
+           Message::WorkerReady, Message::MoldReady, Message::ServiceReady
+        message.pid == sender_pid
+      else
+        false
+      end
+    end
+
+    def valid_spawned_message?(message)
+      pid = message.pid
+      return false unless pid.is_a?(Integer) && pid > 0 && pid != Process.pid
+      return false unless message.generation.is_a?(Integer) && message.version.is_a?(Integer)
+      return false unless message.pipe.is_a?(IO)
+
+      case message
+      when Message::WorkerSpawned
+        return false unless message.nr.is_a?(Integer) && message.nr >= 0
+      when Message::MoldSpawned
+        return false unless REFORKING_AVAILABLE && message.nr.nil?
+      end
+
+      return true if REFORKING_AVAILABLE # authenticated via SCM_CREDENTIALS in monitor_sleep
+      return true if @children.include?(pid)
+
+      expected = @spawned_pids.delete(pid)
+      case message
+      when Message::WorkerSpawned
+        return true if expected == message.nr
+      when Message::ServiceSpawned
+        return true if expected == :service
+      end
+
+      # Handle a child forked immediately before a USR1 restart.
+      return false unless @children.pending_workers?
+      return true if @sig_queue.any? { |m| m.is_a?(Message::ProcessReaped) && m.status.respond_to?(:pid) && m.status.pid == pid }
+
+      wpid, status = Process.waitpid2(pid, Process::WNOHANG)
+      if wpid
+        reaped = Message::ProcessReaped.new(status)
+        if @control_socket[1].sendmsg_nonblock(reaped, exception: false) == :wait_writable
+          @sig_queue << reaped
+        end
+      end
+      true
+    rescue Errno::ECHILD
+      false
     end
 
     def awaken_monitor
@@ -582,6 +656,7 @@ module Pitchfork
     def try_reaping_worker(status)
       worker = @children.reap(status.pid) and worker.close rescue nil
       if worker
+        @spawned_pids.delete(status.pid)
         reap_worker(worker, status)
         true
       end
@@ -629,6 +704,7 @@ module Pitchfork
       if child.pid.nil? # Not yet registered, likely never spawned
         @consecutive_spawn_errors += 1
         logger.error "#{child.to_log} timed out during spawn, abandoning"
+        @spawned_pids.delete_if { |_, slot| slot == (child.service? ? :service : child.nr) }
         @children.abandon(child)
         return
       end
@@ -701,7 +777,10 @@ module Pitchfork
 
     def after_fork_internal
       @promotion_lock.at_fork
-      @control_socket[0].close_write # this is monitor-only, now
+      @spawned_pids.clear
+      @control_socket[0].close unless @control_socket[0].to_io.closed? # monitor-only read end
+      @children&.each(&:close)
+      @children = nil
       @ready_pipe.close if @ready_pipe
       Pitchfork::Configurator::RACKUP.clear
       @ready_pipe = nil
@@ -747,13 +826,14 @@ module Pitchfork
       worker.update_deadline(@spawn_timeout)
 
       @before_fork&.call(self)
-      fork_sibling("spawn_worker") do
+      pid = fork_sibling("spawn_worker") do
         worker.pid = Process.pid
 
         after_fork_internal
         worker_loop(worker)
         worker_exit(worker)
       end
+      @spawned_pids[pid] = worker.nr unless REFORKING_AVAILABLE
 
       worker
     end
@@ -820,13 +900,14 @@ module Pitchfork
       # the monitor process will kill it.
       service.update_deadline(@spawn_timeout)
       @before_fork&.call(self)
-      fork_sibling("spawn_service") do
+      pid = fork_sibling("spawn_service") do
         service.pid = Process.pid
 
         after_fork_internal
         service_loop(service)
         service_exit(service)
       end
+      @spawned_pids[pid] = :service unless REFORKING_AVAILABLE
 
       service
     end
@@ -838,6 +919,14 @@ module Pitchfork
         proc_name role: "(#{mold.version}.#{mold.generation}) mold", status: "init"
         mold.pid = Process.pid
         @promotion_lock.try_lock
+        @control_socket[0].close unless @control_socket[0].to_io.closed?
+        @children&.each(&:close)
+        @children = nil
+        @sig_queue.clear
+        @ready_pipe&.close
+        @ready_pipe = nil
+        Pitchfork::Configurator::RACKUP.clear
+        OpenSSL::Random.seed(rand.to_s) if defined?(OpenSSL::Random)
         mold.after_fork_in_child
         build_app!
         mold.start_promotion(@control_socket[1])
@@ -1122,6 +1211,8 @@ module Pitchfork
 
     def init_service_process(service)
       proc_name role: "(#{service.version}.#{service.generation}) service", status: "init"
+      @sig_queue.clear
+      @children = nil
       Pitchfork.close_listeners # Don't appear as listening to incoming requests
       register_child_and_exit_if_shutting_down(service)
       readers = [service]

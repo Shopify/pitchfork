@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include <assert.h>
 
@@ -35,6 +36,9 @@ static void init_slot_size(void)
         }
     }
 #endif
+    if (slot_size < sizeof(unsigned long)) {
+        slot_size = sizeof(unsigned long);
+    }
 }
 
 static size_t page_size = (size_t)-1;
@@ -59,15 +63,38 @@ static void init_page_size(void)
     }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+static inline unsigned long slot_load(const unsigned long *addr)
+{
+    return __atomic_load_n(addr, __ATOMIC_RELAXED);
+}
+
+static inline void slot_store(unsigned long *addr, unsigned long val)
+{
+    __atomic_store_n(addr, val, __ATOMIC_RELAXED);
+}
+#else
+static inline unsigned long slot_load(const unsigned long *addr)
+{
+    return *(const volatile unsigned long *)addr;
+}
+
+static inline void slot_store(unsigned long *addr, unsigned long val)
+{
+    *(volatile unsigned long *)addr = val;
+}
+#endif
+
 /* each slot is a counter */
 struct slot {
     unsigned long counter;
-} __attribute__((packed));
+};
 
 /* allow mmap-ed regions to store more than one counter */
 struct memory_page {
     size_t size;
     size_t capa;
+    size_t map_size;
     int fd;
     struct slot *slots;
 };
@@ -86,9 +113,12 @@ static int memory_page_unmap(struct memory_page *page)
 {
     int ret = 0;
     if (page->slots != MAP_FAILED) {
-        ret = munmap(page->slots, slot_size * page->capa);
+        ret = munmap(page->slots, page->map_size);
         if (ret == 0) {
             page->slots = MAP_FAILED;
+            page->size = 0;
+            page->capa = 0;
+            page->map_size = 0;
         }
     }
     return ret;
@@ -114,7 +144,7 @@ static size_t memory_page_memsize(const void *ptr)
     const struct memory_page *page = (const struct memory_page *)ptr;
     size_t memsize = sizeof(struct memory_page);
     if (page->slots != MAP_FAILED) {
-        memsize += slot_size * page->capa;
+        memsize += page->map_size;
     }
     return memsize;
 }
@@ -171,6 +201,9 @@ retry_mmap:
         }
 
         memory_page_close_fd(page);
+        page->size = 0;
+        page->capa = 0;
+        page->map_size = 0;
         rb_sys_fail("mmap");
     }
 }
@@ -185,35 +218,43 @@ static VALUE memory_page_for_fd(VALUE klass, VALUE fd_val)
     if (fstat(fd, &shm_stat)) {
         rb_sys_fail("fstat");
     }
+    if (shm_stat.st_size < (off_t)slot_size) {
+        rb_raise(rb_eArgError, "shared memory size too small");
+    }
+    size_t map_size = (size_t)shm_stat.st_size;
     page->fd = fd;
-    page->size = page->capa = shm_stat.st_size / slot_size;
+    page->size = page->capa = map_size / slot_size;
+    page->map_size = map_size;
 
-    memory_page_map(page, shm_stat.st_size);
+    memory_page_map(page, map_size);
+    RB_GC_GUARD(self);
     return self;
 }
 
 static unsigned long *memory_page_address(VALUE self, VALUE index)
 {
+    size_t idx = NUM2SIZET(index);
     struct memory_page *page = memory_page_get(self);
-    unsigned long off = FIX2ULONG(index) * slot_size;
 
-    if (off >= slot_size * page->size) {
+    if (idx >= page->size) {
         rb_raise(rb_eArgError, "offset overrun");
     }
 
-    return (unsigned long *)((unsigned long)page->slots + off);
+    return (unsigned long *)((char *)page->slots + (idx * slot_size));
 }
 
 
 static VALUE memory_page_aref(VALUE self, VALUE index)
 {
-    return ULONG2NUM(*memory_page_address(self, index));
+    return ULONG2NUM(slot_load(memory_page_address(self, index)));
 }
 
 static VALUE memory_page_aset(VALUE self, VALUE index, VALUE value)
 {
+    /* Convert value before taking raw mmap pointer so value.to_int cannot munmap underneath us. */
+    unsigned long val = NUM2ULONG(value);
     unsigned long *addr = memory_page_address(self, index);
-    *addr = NUM2ULONG(value);
+    slot_store(addr, val);
     return value;
 }
 
@@ -278,13 +319,19 @@ static VALUE memory_page_close_on_exec_set(VALUE self, VALUE close_on_exec)
 static int memory_page_memfd_create(size_t map_size)
 {
 #ifdef HAVE_MEMFD_CREATE
-    int fd = memfd_create("pitchfork:memory_page", MFD_CLOEXEC);
+    unsigned int memfd_flags = MFD_CLOEXEC;
+# if defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
+    memfd_flags |= MFD_ALLOW_SEALING;
+# endif
+    int fd = memfd_create("pitchfork:memory_page", memfd_flags);
     if (fd == -1) {
         rb_sys_fail("memfd_create");
     }
 #else
     char name[SHM_NAME_BUF_SIZE];
     int fd;
+    /* shm_open sets FD_CLOEXEC itself; macOS rejects O_CLOEXEC with EINVAL */
+    int shm_flags = O_CREAT | O_EXCL | O_RDWR;
 
 retry_shm_open:
 
@@ -292,7 +339,7 @@ retry_shm_open:
         rb_sys_fail("snprintf");
     }
 
-    fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    fd = shm_open(name, shm_flags, 0600);
     if (fd == -1) {
         if (errno == EEXIST) {
             goto retry_shm_open;
@@ -312,6 +359,13 @@ retry_shm_open:
         rb_sys_fail("ftruncate");
     }
 
+#if defined(HAVE_MEMFD_CREATE) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) == -1) {
+        close(fd);
+        rb_sys_fail("fcntl F_ADD_SEALS");
+    }
+#endif
+
     return fd;
 }
 
@@ -324,20 +378,25 @@ static VALUE memory_page_initialize(VALUE self, VALUE size)
         rb_raise(rb_eRuntimeError, "already initialized");
     }
 
-    page->size = NUM2SIZET(size);
-    if (page->size < 1) {
+    size_t req_size = NUM2SIZET(size);
+    if (req_size < 1) {
         rb_raise(rb_eArgError, "size must be >= 1");
     }
+    if (req_size > (SIZE_MAX - (page_size - 1)) / slot_size) {
+        rb_raise(rb_eArgError, "size too large");
+    }
 
-    size_t map_size = PAGE_ALIGN(slot_size * page->size);
-    page->capa = map_size / slot_size;
-    assert(PAGE_ALIGN(slot_size * page->capa) == map_size && "not aligned");
-
+    size_t map_size = PAGE_ALIGN(slot_size * req_size);
     page->fd = memory_page_memfd_create(map_size);
+    page->size = req_size;
+    page->capa = map_size / slot_size;
+    page->map_size = map_size;
+    assert(PAGE_ALIGN(slot_size * page->capa) == map_size && "not aligned");
 
     memory_page_map(page, map_size);
 
     memset(page->slots, 0, map_size);
+    RB_GC_GUARD(self);
 
     return self;
 }
@@ -372,6 +431,7 @@ void init_pitchfork_memory_page(VALUE mPitchfork)
     rb_define_const(rb_cMemoryPage, "SLOT_MAX", ULONG2NUM((unsigned long)-1));
 
     rb_define_alloc_func(rb_cMemoryPage, memory_page_alloc);
+    rb_undef_method(rb_cMemoryPage, "initialize_copy");
 
     rb_define_singleton_method(rb_cMemoryPage, "for_fd", memory_page_for_fd, 1);
 

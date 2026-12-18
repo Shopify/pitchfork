@@ -126,8 +126,12 @@ module Pitchfork
     end
 
     def socketpair_for_fds(fds)
-      # TODO: check if we need close_write/close_read
+      unless fds.is_a?(Array) && fds.length == 2
+        raise ArgumentError, "expected 2 socketpair fds"
+      end
       pair = fds.map { |fd| MessageSocket.for_fd(Integer(fd)) }
+      pair[0].close_write
+      pair[1].close_read
       pair.each { |s| s.close_on_exec = true }
       pair
     end

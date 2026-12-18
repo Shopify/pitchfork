@@ -15,7 +15,8 @@ module Pitchfork
     STATUS_CODES = defined?(Rack::Utils::HTTP_STATUS_CODES) ?
                    Rack::Utils::HTTP_STATUS_CODES : {}
 
-    ILLEGAL_HEADER_VALUE = /[\x00-\x08\x0A-\x1F]/
+    ILLEGAL_HEADER_VALUE = /[\x00-\x08\x0A-\x1F\x7F]/
+    VALID_HEADER_KEY = /\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/
 
     # internal API, code will always be common-enough-for-even-old-Rack
     def err_response(code, response_start_sent)
@@ -25,6 +26,8 @@ module Pitchfork
 
     def append_header(buf, key, value)
       key = header_bytes(key)
+      return unless VALID_HEADER_KEY.match?(key)
+
       case value
       when Array # Rack 3
         value.each do |v|
@@ -41,6 +44,7 @@ module Pitchfork
             buf << key << ": " << v << "\r\n"
           end
         else
+          return if ILLEGAL_HEADER_VALUE.match?(value)
           buf << key << ": " << value << "\r\n"
         end
       end
@@ -55,6 +59,11 @@ module Pitchfork
       str.ascii_only? || str.encoding == Encoding::BINARY ? str : str.b
     end
 
+    private def sanitize_status(status, code)
+      status = header_bytes(status)
+      ILLEGAL_HEADER_VALUE.match?(status) ? code.to_s : status
+    end
+
     # writes the rack_response to socket as an HTTP response
     def http_response_write(socket, status, headers, body,
                             req = Pitchfork::HttpParser.new)
@@ -64,7 +73,7 @@ module Pitchfork
         code = status.to_i
         msg = STATUS_CODES[code]
         start = req.response_start_sent ? '' : 'HTTP/1.1 '
-        buf = "#{start}#{msg ? %Q(#{code} #{msg}) : status}\r\n" \
+        buf = "#{start}#{msg ? %Q(#{code} #{msg}) : sanitize_status(status, code)}\r\n" \
               "Date: #{httpdate}\r\n" \
               "Connection: close\r\n".b
         headers.each do |key, value|

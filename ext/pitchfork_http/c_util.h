@@ -34,19 +34,16 @@ static inline void *deconst(const void *in)
   return tmp.out;
 }
 
-/* Capitalizes a single ASCII character.  Locale-agnostic. */
-static void upcase_char(char *c)
+/* Input buffers are kept read-only; normalization happens on copied bytes. */
+static inline char ascii_upcase(char c)
 {
-  if (*c >= 'a' && *c <= 'z')
-    *c &= ~0x20;
+  if (c >= 'a' && c <= 'z')
+    return (char)(c & ~0x20);
+  return c;
 }
 
-/* Downcases a single ASCII character.  Locale-agnostic. */
-static void downcase_char(char *c)
-{
-  if (*c >= 'A' && *c <= 'Z')
-    *c |= 0x20;
-}
+static inline void upcase_char(char *c) { (void)c; }
+static inline void downcase_char(char *c) { (void)c; }
 
 static int hexchar2int(int xdigit)
 {
@@ -94,6 +91,9 @@ static off_t step_incr(off_t i, int xdigit, const int base)
 static off_t parse_length(const char *value, size_t length)
 {
   off_t rv;
+
+  if (length == 0)
+    return -1;
 
   for (rv = 0; length-- && rv >= 0; ++value) {
     if (*value >= '0' && *value <= '9')

@@ -30,6 +30,8 @@ void init_pitchfork_memory_page(VALUE);
 #define UH_FL_TO_CLEAR 0x200
 #define UH_FL_RESSTART 0x400 /* for check_client_connection */
 #define UH_FL_HIJACK 0x800
+#define UH_FL_HASCL 0x1000
+#define UH_FL_EXECUTING 0x2000
 
 /* all of these flags need to be set for keepalive to be supported */
 #define UH_FL_KEEPALIVE (UH_FL_KAVERSION | UH_FL_REQEOF | UH_FL_HASHEADER)
@@ -38,16 +40,16 @@ static unsigned int MAX_HEADER_LEN = 1024 * (80 + 32); /* same as Mongrel */
 
 /* keep this small for other servers (e.g. yahns) since every client has one */
 struct http_parser {
-  int cs; /* Ragel internal state */
-  unsigned int flags;
+  short cs; /* Ragel internal state (0..124) */
+  unsigned short flags;
   unsigned int mark;
   unsigned int offset;
   union { /* these 2 fields don't nest */
     unsigned int field;
     unsigned int query;
   } start;
-  union {
-    unsigned int field_len; /* only used during header processing */
+  struct {
+    unsigned int field_len; /* only used during header/trailer processing */
     unsigned int dest_offset; /* only used during body processing */
   } s;
   VALUE buf;
@@ -85,8 +87,31 @@ static inline unsigned int ulong2uint(unsigned long n)
   return i;
 }
 
-#define REMAINING (unsigned long)(pe - p)
-#define LEN(AT, FPC) (ulong2uint(FPC - buffer) - hp->AT)
+static inline VALUE hash_lookup_no_default(VALUE hash, VALUE key)
+{
+  VALUE val = rb_hash_lookup2(hash, key, Qundef);
+  return val == Qundef ? Qnil : val;
+}
+
+static void check_not_executing(const struct http_parser *hp)
+{
+  if (hp->flags & UH_FL_EXECUTING)
+    rb_raise(rb_eRuntimeError, "reentrant parser invocation");
+}
+
+#define REMAINING (unsigned long)(pe > p ? (pe - p) : 0)
+static inline unsigned int safe_len(const char *buffer, const char *fpc, unsigned int at)
+{
+  unsigned int pos;
+  if (fpc < buffer)
+    parser_raise(eHttpParserError, "invalid parser position");
+  pos = ulong2uint((unsigned long)(fpc - buffer));
+  if (pos < at)
+    parser_raise(eHttpParserError, "invalid parser offset");
+  return pos - at;
+}
+
+#define LEN(AT, FPC) safe_len(buffer, (FPC), hp->AT)
 #define MARK(M,FPC) (hp->M = ulong2uint((FPC) - buffer))
 #define PTR_TO(F) (buffer + hp->F)
 #define STR_NEW(M,FPC) str_new(PTR_TO(M), LEN(M, FPC))
@@ -132,24 +157,47 @@ static inline VALUE stripped_str_new(const char *str, long len)
  * for HTTP/1.1 but needs to be explicitly enabled with HTTP/1.0
  * Additionally, we require GET/HEAD requests to support keepalive.
  */
+static int mem_case_eq(const char *buf, size_t len, const char *lower_lit, size_t lit_len)
+{
+  size_t i;
+  if (len != lit_len)
+    return 0;
+  for (i = 0; i < len; i++) {
+    char c = buf[i];
+    if (c >= 'A' && c <= 'Z')
+      c |= 0x20;
+    if (c != lower_lit[i])
+      return 0;
+  }
+  return 1;
+}
+
 static void hp_keepalive_connection(struct http_parser *hp, VALUE val)
 {
-  if (STR_CSTR_CASE_EQ(val, "keep-alive")) {
-    /* basically have HTTP/1.0 masquerade as HTTP/1.1+ */
-    HP_FL_SET(hp, KAVERSION);
-  } else if (STR_CSTR_CASE_EQ(val, "close")) {
-    /*
-     * it doesn't matter what HTTP version or request method we have,
-     * if a client says "Connection: close", we disable keepalive
-     */
-    HP_FL_UNSET(hp, KAVERSION);
-  } else {
-    /*
-     * client could've sent anything, ignore it for now.  Maybe
-     * "HP_FL_UNSET(hp, KAVERSION);" just in case?
-     * Raising an exception might be too mean...
-     */
+  const char *p = RSTRING_PTR(val);
+  const char *end = p + RSTRING_LEN(val);
+  int saw_keepalive = 0;
+
+  while (p < end) {
+    const char *comma = memchr(p, ',', (size_t)(end - p));
+    const char *tok_end = comma ? comma : end;
+    size_t tok_len;
+
+    while (p < tok_end && is_lws(*p)) p++;
+    while (tok_end > p && is_lws(tok_end[-1])) tok_end--;
+    tok_len = (size_t)(tok_end - p);
+
+    if (mem_case_eq(p, tok_len, "close", 5)) {
+      HP_FL_UNSET(hp, KAVERSION);
+      return;
+    } else if (mem_case_eq(p, tok_len, "keep-alive", 10)) {
+      saw_keepalive = 1;
+    }
+    p = comma ? comma + 1 : end;
   }
+
+  if (saw_keepalive)
+    HP_FL_SET(hp, KAVERSION);
 }
 
 static void
@@ -181,9 +229,9 @@ http_version(struct http_parser *hp, const char *ptr, size_t len)
 }
 
 static void write_cont_value(struct http_parser *hp,
-                             char *buffer, const char *p)
+                             const char *buffer, const char *p)
 {
-  char *vptr;
+  const char *vptr;
   long end;
   long len = LEN(mark, p);
   long cont_len;
@@ -193,26 +241,19 @@ static void write_cont_value(struct http_parser *hp,
   if (NIL_P(hp->cont))
      return; /* we're ignoring this header (probably Host:) */
 
-  assert(TYPE(hp->cont) == T_STRING && "continuation line is not a string");
+  Check_Type(hp->cont, T_STRING);
   assert(hp->mark > 0 && "impossible continuation line offset");
 
   if (len == 0)
     return;
 
   cont_len = RSTRING_LEN(hp->cont);
-  if (cont_len > 0) {
-    --hp->mark;
-    len = LEN(mark, p);
-  }
   vptr = PTR_TO(mark);
 
-  /* normalize tab to space */
-  if (cont_len > 0) {
-    assert((' ' == *vptr || '\t' == *vptr) && "invalid leading white space");
-    *vptr = ' ';
-  }
-
   for (end = len - 1; end >= 0 && is_lws(vptr[end]); end--);
+  VALIDATE_MAX_LENGTH((size_t)cont_len + (cont_len > 0) + (size_t)(end + 1), FIELD_VALUE);
+  if (cont_len > 0)
+    rb_str_buf_cat(hp->cont, " ", 1);
   rb_str_buf_cat(hp->cont, vptr, end + 1);
 }
 
@@ -230,15 +271,23 @@ static int is_chunked(VALUE v)
 }
 
 static void write_value(VALUE self, struct http_parser *hp,
-                        char *buffer, const char *p)
+                        const char *buffer, const char *p)
 {
   VALUE f;
-  char *field = PTR_TO(start.field);
+  const char *raw_field = PTR_TO(start.field);
+  char field[256];
   size_t i;
   VALUE target = hp->env;
   VALUE v;
   VALUE e;
   int in_trailer = HP_FL_TEST(hp, INTRAILER);
+  int disallow_cont = 0;
+
+  VALIDATE_MAX_LENGTH(hp->s.field_len, FIELD_NAME);
+  if (hp->s.field_len > sizeof(field))
+    parser_raise(eHttpParserError, MAX_FIELD_NAME_LENGTH_ERR);
+  for (i = 0; i < hp->s.field_len; i++)
+    field[i] = ascii_upcase(raw_field[i]);
 
   /* Reject ambiguous framing headers before normalizing dashes for Rack. */
   if (CONST_MEM_EQ("CONTENT_LENGTH", field, hp->s.field_len))
@@ -247,7 +296,6 @@ static void write_value(VALUE self, struct http_parser *hp,
     parser_raise(eHttpParserError, "invalid Transfer-Encoding");
 
   if (memchr(field, '_', hp->s.field_len)) {
-    VALIDATE_MAX_LENGTH(hp->s.field_len, FIELD_NAME);
     VALIDATE_MAX_LENGTH(LEN(mark, p), FIELD_VALUE);
     RB_OBJ_WRITE(self, &hp->cont, Qnil);
     return;
@@ -281,14 +329,21 @@ static void write_value(VALUE self, struct http_parser *hp,
     f = uncommon_field(field, flen);
   } else if (!in_trailer && f == g_http_connection) {
     hp_keepalive_connection(hp, v);
-  } else if (!in_trailer && f == g_content_length && !HP_FL_TEST(hp, CHUNKED)) {
-    if (hp->len.content)
+    disallow_cont = 1;
+  } else if (!in_trailer && f == g_content_length) {
+    off_t cl;
+    if (HP_FL_TEST(hp, HASCL))
       parser_raise(eHttpParserError, "Content-Length already set");
-    hp->len.content = parse_length(RSTRING_PTR(v), RSTRING_LEN(v));
-    if (hp->len.content < 0)
+    cl = parse_length(RSTRING_PTR(v), RSTRING_LEN(v));
+    if (cl < 0)
       parser_raise(eHttpParserError, "invalid Content-Length");
-    if (hp->len.content != 0)
-      HP_FL_SET(hp, HASBODY);
+    HP_FL_SET(hp, HASCL);
+    if (!HP_FL_TEST(hp, CHUNKED)) {
+      hp->len.content = cl;
+      if (cl != 0)
+        HP_FL_SET(hp, HASBODY);
+    }
+    disallow_cont = 1;
   } else if (!in_trailer && f == g_http_transfer_encoding) {
     if (is_chunked(v)) {
       if (HP_FL_TEST(hp, CHUNKED))
@@ -315,6 +370,7 @@ static void write_value(VALUE self, struct http_parser *hp,
        */
       parser_raise(eHttpParserError, "invalid Transfer-Encoding");
     }
+    disallow_cont = 1;
   } else if (!in_trailer && f == g_http_trailer) {
     HP_FL_SET(hp, HASTRAILER);
   } else {
@@ -323,16 +379,19 @@ static void write_value(VALUE self, struct http_parser *hp,
   }
 
   if (in_trailer) {
-    target = rb_hash_aref(hp->env, g_request_trailers);
+    target = hash_lookup_no_default(hp->env, g_request_trailers);
     if (NIL_P(target)) {
       target = rb_hash_new();
       rb_hash_aset(hp->env, g_request_trailers, target);
+    } else {
+      Check_Type(target, T_HASH);
     }
   }
 
-  e = rb_hash_aref(target, f);
+  e = hash_lookup_no_default(target, f);
   if (NIL_P(e)) {
-    RB_OBJ_WRITE(self, &hp->cont, rb_hash_aset(target, f, v));
+    VALUE stored = rb_hash_aset(target, f, v);
+    RB_OBJ_WRITE(self, &hp->cont, disallow_cont ? Qfalse : stored);
   } else if (!in_trailer && f == g_http_host) {
     /*
      * ignored, absolute URLs in REQUEST_URI take precedence over
@@ -340,9 +399,32 @@ static void write_value(VALUE self, struct http_parser *hp,
      */
     RB_OBJ_WRITE(self, &hp->cont, Qnil);
   } else {
+    VALUE appended;
+    Check_Type(e, T_STRING);
     rb_str_buf_cat(e, ",", 1);
-    RB_OBJ_WRITE(self, &hp->cont, rb_str_buf_append(e, v));
+    appended = rb_str_buf_append(e, v);
+    RB_OBJ_WRITE(self, &hp->cont, disallow_cont ? Qfalse : appended);
   }
+}
+
+static size_t copy_chunk_data(struct http_parser *hp, const char *p, const char *pe)
+{
+  size_t nr, capa;
+
+  if (!RB_TYPE_P(hp->cont, T_STRING) || hp->len.chunk < 0 || p > pe) {
+    hp->cs = 0;
+    parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+  }
+  nr = MIN((size_t)hp->len.chunk, (size_t)(pe - p));
+  if (nr > 0) {
+    capa = rb_str_capacity(hp->cont);
+    if ((size_t)hp->s.dest_offset > capa || nr > capa - (size_t)hp->s.dest_offset)
+      rb_raise(rb_eRuntimeError, "destination buffer overflow");
+    memcpy(RSTRING_PTR(hp->cont) + hp->s.dest_offset, p, nr);
+    hp->s.dest_offset = ulong2uint((unsigned long)hp->s.dest_offset + nr);
+    hp->len.chunk -= (off_t)nr;
+  }
+  return nr;
 }
 
 /** Machine **/
@@ -363,7 +445,7 @@ static void write_value(VALUE self, struct http_parser *hp,
   action write_cont_value { write_cont_value(hp, buffer, fpc); }
   action request_method { request_method(hp, PTR_TO(mark), LEN(mark, fpc)); }
   action scheme {
-    rb_hash_aset(hp->env, g_rack_url_scheme, STR_NEW(mark, fpc));
+    rb_hash_aset(hp->env, g_rack_url_scheme, LEN(mark, fpc) == 5 ? g_https : g_http);
   }
   action host { rb_hash_aset(hp->env, g_http_host, STR_NEW(mark, fpc)); }
   action request_uri {
@@ -396,8 +478,11 @@ static void write_value(VALUE self, struct http_parser *hp,
   }
   action add_to_chunk_size {
     hp->len.chunk = step_incr(hp->len.chunk, fc, 16);
-    if (hp->len.chunk < 0)
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
       parser_raise(eHttpParserError, "invalid chunk size");
+    }
   }
   action header_done {
     finalize_header(hp);
@@ -434,10 +519,13 @@ static void write_value(VALUE self, struct http_parser *hp,
 
   action skip_chunk_data {
   skip_chunk_data_hack: {
-    size_t nr = MIN((size_t)hp->len.chunk, REMAINING);
-    memcpy(RSTRING_PTR(hp->cont) + hp->s.dest_offset, fpc, nr);
-    hp->s.dest_offset += nr;
-    hp->len.chunk -= nr;
+    size_t nr;
+    if (hp->len.chunk < 0) {
+      hp->cs = http_parser_error;
+      hp->len.chunk = 0;
+      parser_raise(eHttpParserError, "invalid chunk size");
+    }
+    nr = copy_chunk_data(hp, fpc, pe);
     p += nr;
     assert(hp->len.chunk >= 0 && "negative chunk length");
     if ((size_t)hp->len.chunk > REMAINING) {
@@ -463,15 +551,16 @@ static void http_parser_init(struct http_parser *hp)
   hp->offset = 0;
   hp->start.field = 0;
   hp->s.field_len = 0;
+  hp->s.dest_offset = 0;
   hp->len.content = 0;
   hp->cont = Qfalse; /* zero on MRI, should be optimized away by above */
   %% write init;
-  hp->cs = cs;
+  hp->cs = (short)cs;
 }
 
 /** exec **/
 static void
-http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len)
+http_parser_execute(VALUE self, struct http_parser *hp, const char *buffer, size_t len)
 {
   const char *p, *pe;
   int cs = hp->cs;
@@ -480,7 +569,11 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
   if (cs == http_parser_first_final)
     return;
 
-  assert(off <= len && "offset past end of buffer");
+  if (off > len) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
+    parser_raise(eHttpParserError, "offset past end of buffer");
+  }
 
   p = buffer+off;
   pe = buffer+len;
@@ -495,11 +588,56 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
   %% write exec;
 post_exec: /* "_out:" also goes here */
   if (hp->cs != http_parser_error)
-    hp->cs = cs;
-  hp->offset = ulong2uint(p - buffer);
+    hp->cs = (short)cs;
+  if (p < buffer || p > pe) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
+    parser_raise(eHttpParserError, "buffer overflow after parsing execute");
+  }
+  hp->offset = ulong2uint((unsigned long)(p - buffer));
 
   assert(p <= pe && "buffer overflow after parsing execute");
   assert(hp->offset <= len && "offset longer than length");
+}
+
+struct parser_exec_args {
+  VALUE self;
+  VALUE data;
+  struct http_parser *hp;
+  int locked;
+};
+
+static VALUE http_parser_execute_body(VALUE ptr)
+{
+  struct parser_exec_args *args = (struct parser_exec_args *)ptr;
+  http_parser_execute(args->self, args->hp, RSTRING_PTR(args->data), (size_t)RSTRING_LEN(args->data));
+  return Qnil;
+}
+
+static VALUE http_parser_execute_ensure(VALUE ptr)
+{
+  struct parser_exec_args *args = (struct parser_exec_args *)ptr;
+  if (args->locked)
+    rb_str_unlocktmp(args->data);
+  HP_FL_UNSET(args->hp, EXECUTING);
+  return Qnil;
+}
+
+static void http_parser_execute_locked(VALUE self, struct http_parser *hp, VALUE data)
+{
+  struct parser_exec_args args;
+  check_not_executing(hp);
+  args.self = self;
+  args.data = data;
+  args.hp = hp;
+  args.locked = 0;
+  if (!OBJ_FROZEN(data)) {
+    rb_str_locktmp(data);
+    args.locked = 1;
+  }
+  HP_FL_SET(hp, EXECUTING);
+  rb_ensure(http_parser_execute_body, (VALUE)&args, http_parser_execute_ensure, (VALUE)&args);
+  RB_GC_GUARD(data);
 }
 
 static void hp_mark(void *ptr)
@@ -542,7 +680,7 @@ static struct http_parser *data_get(VALUE self)
  */
 static void set_url_scheme(VALUE env, VALUE *server_port)
 {
-  VALUE scheme = rb_hash_aref(env, g_rack_url_scheme);
+  VALUE scheme = hash_lookup_no_default(env, g_rack_url_scheme);
 
   if (NIL_P(scheme)) {
     /*
@@ -552,17 +690,24 @@ static void set_url_scheme(VALUE env, VALUE *server_port)
      * Anyways, please send comments to our public mailing list:
      * pitchfork-public@yhbt.net (no HTML mail, no subscription necessary)
      */
-    scheme = rb_hash_aref(env, g_http_x_forwarded_ssl);
+    scheme = hash_lookup_no_default(env, g_http_x_forwarded_ssl);
+    if (!NIL_P(scheme))
+      Check_Type(scheme, T_STRING);
     if (!NIL_P(scheme) && STR_CSTR_EQ(scheme, "on")) {
       *server_port = g_port_443;
       scheme = g_https;
     } else {
-      scheme = rb_hash_aref(env, g_http_x_forwarded_proto);
+      scheme = hash_lookup_no_default(env, g_http_x_forwarded_proto);
       if (NIL_P(scheme)) {
         scheme = g_http;
       } else {
-        long len = RSTRING_LEN(scheme);
-        if (len >= 5 && !memcmp(RSTRING_PTR(scheme), "https", 5)) {
+        long len;
+        const char *ptr;
+        Check_Type(scheme, T_STRING);
+        len = RSTRING_LEN(scheme);
+        ptr = RSTRING_PTR(scheme);
+        if (len >= 5 && !memcmp(ptr, "https", 5) &&
+            (len == 5 || ptr[5] == ',' || is_lws(ptr[5]))) {
           if (len != 5)
             scheme = g_https;
           *server_port = g_port_443;
@@ -572,10 +717,13 @@ static void set_url_scheme(VALUE env, VALUE *server_port)
       }
     }
     rb_hash_aset(env, g_rack_url_scheme, scheme);
-  } else if (STR_CSTR_EQ(scheme, "https")) {
-    *server_port = g_port_443;
   } else {
-    assert(*server_port == g_port_80 && "server_port not set");
+    Check_Type(scheme, T_STRING);
+    if (STR_CSTR_EQ(scheme, "https")) {
+      *server_port = g_port_443;
+    } else {
+      assert(*server_port == g_port_80 && "server_port not set");
+    }
   }
 }
 
@@ -589,11 +737,14 @@ static void set_url_scheme(VALUE env, VALUE *server_port)
 static void set_server_vars(VALUE env, VALUE *server_port)
 {
   VALUE server_name = g_localhost;
-  VALUE host = rb_hash_aref(env, g_http_host);
+  VALUE host = hash_lookup_no_default(env, g_http_host);
 
   if (!NIL_P(host)) {
-    char *host_ptr = RSTRING_PTR(host);
-    long host_len = RSTRING_LEN(host);
+    char *host_ptr;
+    long host_len;
+    Check_Type(host, T_STRING);
+    host_ptr = RSTRING_PTR(host);
+    host_len = RSTRING_LEN(host);
     char *colon;
 
     if (*host_ptr == '[') { /* ipv6 address format */
@@ -625,6 +776,8 @@ static void finalize_header(struct http_parser *hp)
 {
   VALUE server_port = g_port_80;
 
+  hp->cont = Qfalse;
+  hp->s.dest_offset = 0;
   set_url_scheme(hp->env, &server_port);
   set_server_vars(hp->env, &server_port);
 
@@ -632,15 +785,19 @@ static void finalize_header(struct http_parser *hp)
     rb_hash_aset(hp->env, g_server_protocol, g_http_09);
 
   /* rack requires QUERY_STRING */
-  if (NIL_P(rb_hash_aref(hp->env, g_query_string)))
+  if (NIL_P(hash_lookup_no_default(hp->env, g_query_string)))
     rb_hash_aset(hp->env, g_query_string, rb_str_new(NULL, 0));
 }
 
 static VALUE HttpParser_alloc(VALUE klass)
 {
   struct http_parser *hp;
+  VALUE obj = TypedData_Make_Struct(klass, struct http_parser, &hp_type, hp);
 
-  return TypedData_Make_Struct(klass, struct http_parser, &hp_type, hp);
+  http_parser_init(hp);
+  hp->buf = Qnil;
+  hp->env = Qnil;
+  return obj;
 }
 
 #ifndef HAVE_RB_HASH_NEW_CAPA
@@ -659,6 +816,7 @@ static VALUE HttpParser_init(VALUE self)
 {
   struct http_parser *hp = data_get(self);
 
+  check_not_executing(hp);
   http_parser_init(hp);
   RB_OBJ_WRITE(self, &hp->buf, rb_str_new(NULL, 0));
   RB_OBJ_WRITE(self, &hp->env, rb_hash_new_capa(32)); // Even the simplest request will have 10 keys
@@ -677,8 +835,9 @@ static VALUE HttpParser_clear(VALUE self)
 {
   struct http_parser *hp = data_get(self);
 
+  check_not_executing(hp);
   /* we can't safely reuse .buf and .env if hijacked */
-  if (HP_FL_TEST(hp, HIJACK))
+  if (HP_FL_TEST(hp, HIJACK) || !RB_TYPE_P(hp->env, T_HASH) || !RB_TYPE_P(hp->buf, T_STRING))
     return HttpParser_init(self);
 
   http_parser_init(hp);
@@ -693,6 +852,9 @@ static void advance_str(VALUE str, off_t nr)
 
   if (len == 0)
     return;
+
+  if (nr < 0 || nr > len)
+    parser_raise(eHttpParserError, "trying to advance past end of buffer");
 
   rb_str_modify(str);
 
@@ -737,19 +899,33 @@ static VALUE HttpParser_content_length(VALUE self)
 static VALUE HttpParser_parse(VALUE self)
 {
   struct http_parser *hp = data_get(self);
-  VALUE data = hp->buf;
+  VALUE data;
 
+  check_not_executing(hp);
   if (HP_FL_TEST(hp, TO_CLEAR))
     HttpParser_clear(self);
+  data = hp->buf;
 
-  http_parser_execute(self, hp, RSTRING_PTR(data), RSTRING_LEN(data));
-  if (hp->offset > MAX_HEADER_LEN)
+  if (HP_FL_TEST(hp, INCHUNK) ||
+      (HP_FL_TEST(hp, INBODY) && HP_FL_TEST(hp, CHUNKED) && !HP_FL_TEST(hp, INTRAILER)))
+    parser_raise(eHttpParserError, "cannot parse headers while reading chunked body");
+
+  Check_Type(data, T_STRING);
+  Check_Type(hp->env, T_HASH);
+  http_parser_execute_locked(self, hp, data);
+  if (hp->offset > MAX_HEADER_LEN) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
     parser_raise(e413, "HTTP header is too large");
+  }
 
   if (hp->cs == http_parser_first_final ||
       hp->cs == http_parser_en_ChunkedBody) {
-    advance_str(data, hp->offset + 1);
+    off_t adv = (off_t)hp->offset;
+    if (adv < RSTRING_LEN(data))
+      adv += 1;
     hp->offset = 0;
+    advance_str(data, adv);
     if (HP_FL_TEST(hp, INTRAILER))
       HP_FL_SET(hp, REQEOF);
 
@@ -777,6 +953,8 @@ static VALUE HttpParser_add_parse(VALUE self, VALUE buffer)
 {
   struct http_parser *hp = data_get(self);
 
+  check_not_executing(hp);
+  Check_Type(hp->buf, T_STRING);
   Check_Type(buffer, T_STRING);
   rb_str_buf_append(hp->buf, buffer);
 
@@ -798,6 +976,9 @@ static VALUE HttpParser_headers(VALUE self, VALUE env, VALUE buf)
 {
   struct http_parser *hp = data_get(self);
 
+  check_not_executing(hp);
+  Check_Type(env, T_HASH);
+  Check_Type(buf, T_STRING);
   RB_OBJ_WRITE(self, &hp->buf, buf);
   RB_OBJ_WRITE(self, &hp->env, env);
 
@@ -915,30 +1096,51 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
   struct http_parser *hp = data_get(self);
   long srclen;
 
+  check_not_executing(hp);
   StringValue(dst);
+  Check_Type(src, T_STRING);
+  if (dst == src)
+    rb_raise(rb_eArgError, "dst and src must be different strings");
   srclen = RSTRING_LEN(src);
 
   if (HP_FL_TEST(hp, CHUNKED)) {
+    if (!HP_FL_TEST(hp, INBODY))
+      parser_raise(eHttpParserError, "cannot filter body before headers are complete");
     if (!chunked_eof(hp)) {
+      unsigned int consumed;
+
+      /* Ensure src is mutable before mutating chunked parser state (INCHUNK/offset). */
+      if (srclen > 0)
+        rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_set_len(dst, 0);
+      if (hp->cs == http_parser_error || hp->len.chunk < 0) {
+        hp->cs = http_parser_error;
+        hp->len.chunk = 0;
+        hp->offset = 0;
+        parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+      }
       rb_str_modify_expand(dst, srclen); /* we can never copy more than srclen bytes */
 
       hp->s.dest_offset = 0;
       RB_OBJ_WRITE(self, &hp->cont, dst);
       RB_OBJ_WRITE(self, &hp->buf, src);
-      http_parser_execute(self, hp, RSTRING_PTR(src), srclen);
-      if (hp->cs == http_parser_error)
+      http_parser_execute_locked(self, hp, src);
+      consumed = hp->offset;
+      hp->offset = 0;
+      hp->cont = Qfalse;
+      if (hp->cs == http_parser_error) {
         parser_raise(eHttpParserError, "Invalid HTTP format, parsing fails.");
+      }
 
-      assert(hp->s.dest_offset <= hp->offset &&
-             "destination buffer overflow");
+      if (hp->s.dest_offset > consumed || (size_t)hp->s.dest_offset > rb_str_capacity(dst))
+        rb_raise(rb_eRuntimeError, "destination buffer overflow");
       /*
        * set the decoded length before advance_str can allocate: GC
        * compaction may re-embed dst and only copies its logical length
        */
       rb_str_set_len(dst, hp->s.dest_offset);
-      advance_str(src, hp->offset);
+      advance_str(src, consumed);
 
       if (RSTRING_LEN(dst) == 0 && chunked_eof(hp)) {
         assert(hp->len.chunk == 0 && "chunk at EOF but more to parse");
@@ -952,6 +1154,8 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
     if (hp->len.content > 0) {
       long nr = MIN(srclen, hp->len.content);
 
+      if (srclen > 0)
+        rb_str_modify(src);
       rb_str_modify(dst);
       rb_str_resize(dst, nr);
       /*
@@ -1016,6 +1220,7 @@ RUBY_FUNC_EXPORTED void Init_pitchfork_http(void)
   id_uminus = rb_intern("-@");
   init_globals();
   rb_define_alloc_func(cHttpParser, HttpParser_alloc);
+  rb_undef_method(cHttpParser, "initialize_copy");
   rb_define_method(cHttpParser, "initialize", HttpParser_init, 0);
   rb_define_method(cHttpParser, "clear", HttpParser_clear, 0);
   rb_define_method(cHttpParser, "parse", HttpParser_parse, 0);
