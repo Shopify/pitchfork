@@ -100,7 +100,18 @@ static void check_not_executing(const struct http_parser *hp)
 }
 
 #define REMAINING (unsigned long)(pe > p ? (pe - p) : 0)
-#define LEN(AT, FPC) (ulong2uint(FPC - buffer) - hp->AT)
+static inline unsigned int safe_len(const char *buffer, const char *fpc, unsigned int at)
+{
+  unsigned int pos;
+  if (fpc < buffer)
+    parser_raise(eHttpParserError, "invalid parser position");
+  pos = ulong2uint((unsigned long)(fpc - buffer));
+  if (pos < at)
+    parser_raise(eHttpParserError, "invalid parser offset");
+  return pos - at;
+}
+
+#define LEN(AT, FPC) safe_len(buffer, (FPC), hp->AT)
 #define MARK(M,FPC) (hp->M = ulong2uint((FPC) - buffer))
 #define PTR_TO(F) (buffer + hp->F)
 #define STR_NEW(M,FPC) str_new(PTR_TO(M), LEN(M, FPC))
@@ -571,7 +582,12 @@ http_parser_execute(VALUE self, struct http_parser *hp, char *buffer, size_t len
 post_exec: /* "_out:" also goes here */
   if (hp->cs != http_parser_error)
     hp->cs = (short)cs;
-  hp->offset = ulong2uint(p - buffer);
+  if (p < buffer || p > pe) {
+    hp->cs = http_parser_error;
+    hp->offset = 0;
+    parser_raise(eHttpParserError, "buffer overflow after parsing execute");
+  }
+  hp->offset = ulong2uint((unsigned long)(p - buffer));
 
   assert(p <= pe && "buffer overflow after parsing execute");
   assert(hp->offset <= len && "offset longer than length");
@@ -1075,6 +1091,8 @@ static VALUE HttpParser_filter_body(VALUE self, VALUE dst, VALUE src)
   srclen = RSTRING_LEN(src);
 
   if (HP_FL_TEST(hp, CHUNKED)) {
+    if (!HP_FL_TEST(hp, INBODY))
+      parser_raise(eHttpParserError, "cannot filter body before headers are complete");
     if (!chunked_eof(hp)) {
       unsigned int consumed;
 
