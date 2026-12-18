@@ -1,5 +1,25 @@
 # Unreleased
 
+# 0.19.1
+
+- Close the monitor control socket read end and inherited sibling pipes in forked children.
+- Authenticate the sender of control socket messages, and validate spawn and ready messages before acting on them.
+- Seal `MemoryPage` memfds against resizing on Linux and use atomic slot accesses.
+- Drop response headers and trailers with an invalid name or control characters in the value, and ignore custom status lines containing control characters.
+- Match `Content-Length`, `Transfer-Encoding` and `Trailer` response headers case-insensitively when deciding whether to chunk the response.
+- Reject requests with a duplicate or empty `Content-Length`, or with continuation lines on `Content-Length` or `Transfer-Encoding`.
+- Parse the `Connection` request header as a comma-separated list.
+- Only treat `X-Forwarded-Proto` as HTTPS when its first value is exactly `https`.
+- Fix several memory safety issues in `HttpParser` when it is called in an unexpected state, re-entered from a callback, or given arguments of the wrong type.
+- `HttpParser` no longer modifies the input buffer while parsing headers.
+- `HttpParser#filter_body` now raises `ArgumentError` when `dst` and `src` are the same String.
+- `HttpParser` instances can no longer be copied with `dup` or `clone`.
+- Fix a use-after-free in `MemoryPage#[]=` when converting the value closes the page, and fix index and size overflows.
+- `HttpResponse#httpdate` now returns a frozen String.
+- Fix `Waiter#get_readers` reading the epoll file descriptor without the GVL.
+- Open the `Flock` lock file read-only and without following symlinks after fork.
+- Make `StreamInput#gets` linear in the size of the buffered data.
+
 # 0.19.0
 
 - Add `after_child_ready` hook.
