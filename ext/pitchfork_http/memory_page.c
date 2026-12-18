@@ -234,8 +234,10 @@ static VALUE memory_page_aref(VALUE self, VALUE index)
 
 static VALUE memory_page_aset(VALUE self, VALUE index, VALUE value)
 {
+    /* Convert value before taking raw mmap pointer so value.to_int cannot munmap underneath us. */
+    unsigned long val = NUM2ULONG(value);
     unsigned long *addr = memory_page_address(self, index);
-    slot_store(addr, NUM2ULONG(value));
+    slot_store(addr, val);
     return value;
 }
 
