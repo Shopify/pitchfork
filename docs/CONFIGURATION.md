@@ -526,6 +526,22 @@ after_request_complete do |server, worker, env|
 end
 ```
 
+Pitchfork clears the `env` only after this callback returns, so when using it to
+trigger out of band garbage collection, it is preferable to clear the `env` first,
+otherwise all the objects it references won't be collected:
+
+```ruby
+after_request_complete do |server, worker, env|
+  if worker.requests_count % 10 == 0
+    env.clear
+    GC.start
+  end
+end
+```
+
+Note that if the application hijacked the request and keeps using the `env`
+after the response was sent, it shouldn't be cleared.
+
 ### `before_service_worker_ready` (experimental)
 
 Experimental and may change at any point.

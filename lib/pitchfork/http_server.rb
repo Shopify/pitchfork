@@ -1284,16 +1284,27 @@ module Pitchfork
             else
               worker.busy = true
               timeout_handler = prepare_timeout(worker)
-              request_env = process_client(client, worker, timeout_handler)
-              if timeout_handler.timed_out?
-                # before_worker_exit already ran in the timeout thread.
-                logger.error("#{worker.to_log} SystemExit was swallowed by the application, exiting")
-                Process.exit
-              end
+              begin
+                request_env = process_client(client, worker, timeout_handler)
+                if timeout_handler.timed_out?
+                  # before_worker_exit already ran in the timeout thread.
+                  logger.error("#{worker.to_log} SystemExit was swallowed by the application, exiting")
+                  Process.exit
+                end
 
-              if request_env
-                worker.increment_requests_count
-                safe_run_callback(@after_request_complete, "after_request_complete", self, worker, request_env)
+                if request_env
+                  worker.increment_requests_count
+                  safe_run_callback(@after_request_complete, "after_request_complete", self, worker, request_env)
+                end
+              ensure
+                # Don't retain the env until the next request. Hijacked envs are left to the app.
+                timeout_handler.rack_env = nil
+                if @request
+                  env = @request.env
+                  env.clear unless @request.hijacked? || env.frozen?
+                  @request = nil
+                end
+                env = request_env = nil
               end
             end
 
