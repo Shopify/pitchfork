@@ -38,6 +38,7 @@ module Pitchfork
       :timeout_signal => -> (_pid) { :KILL },
       :timeout => 22,
       :poller => :epoll_exclusive,
+      :retire_idle_mold_after => nil,
       :logger => default_logger,
       :worker_processes => 1,
       :before_fork => nil,
@@ -230,6 +231,14 @@ module Pitchfork
 
     def refork_max_unavailable(max)
       set_int(:refork_max_unavailable, max, 1)
+    end
+
+    def retire_idle_mold_after(seconds)
+      if seconds.nil? || seconds == false
+        set[:retire_idle_mold_after] = nil
+      else
+        set_int(:retire_idle_mold_after, seconds, 1)
+      end
     end
 
     def max_consecutive_spawn_errors(max)

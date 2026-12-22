@@ -90,7 +90,7 @@ module Pitchfork
                   :orig_app, :config, :ready_pipe, :early_hints, :setpgid, :restart_command, :restart_command_argv, :working_directory
     attr_writer   :after_worker_exit, :before_worker_exit, :after_worker_ready, :after_request_complete,
                   :refork_condition, :after_worker_timeout, :after_worker_hard_timeout, :after_monitor_ready, :after_child_ready, :refork_max_unavailable,
-                  :max_consecutive_spawn_errors
+                  :max_consecutive_spawn_errors, :retire_idle_mold_after
 
     attr_reader :logger, :version
     include Pitchfork::SocketHelper
@@ -117,6 +117,11 @@ module Pitchfork
       @consecutive_spawn_errors = 0
       @max_consecutive_spawn_errors = nil
       @last_check = Pitchfork.time_now
+      @retire_idle_mold_after = nil
+      @settled_since = nil
+      @mold_retired = false
+      @mold_requested_at = nil
+      @mold_candidates = []
       @promotion_lock = Flock.new("pitchfork-promotion")
       Info.keep_io(@promotion_lock)
 
@@ -359,7 +364,7 @@ module Pitchfork
     def monitor_loop(sleep = true)
       reap_all_workers
 
-      if REFORKING_AVAILABLE && @respawn && @children.molds.empty?
+      if REFORKING_AVAILABLE && @respawn && @children.molds.empty? && !(@mold_retired && @children.workers_count > 0)
         logger.info("No mold alive, shutting down")
         @exit_status = 1
         @sig_queue << :TERM
@@ -373,12 +378,14 @@ module Pitchfork
           # when computing how long to sleep.
           maintain_worker_count
           restart_outdated_workers
+          retire_idle_mold
         end
 
         # avoid murdering workers after our monitor process (or the
         # machine) comes out of suspend/hibernation
         if (@last_check + @timeout) >= (@last_check = Pitchfork.time_now)
           sleep_time = murder_lazy_workers
+          sleep_time = [sleep_time, 1].min if @settled_since || @mold_requested_at
           if @max_consecutive_spawn_errors && @consecutive_spawn_errors > @max_consecutive_spawn_errors && !SharedMemory.shutting_down?
             logger.fatal("#{@consecutive_spawn_errors} consecutive failures to spawn children, aborting - broken after_worker_fork callback?")
             @exit_status = 1
@@ -453,6 +460,9 @@ module Pitchfork
           new_mold.soft_kill(:TERM)
         else
           @consecutive_spawn_errors = 0
+          @mold_retired = false
+          @mold_requested_at = nil
+          @mold_candidates.clear
           logger.info("#{new_mold.to_log} ready")
           SharedMemory.current_generation = new_mold.generation
           SharedMemory.current_version = new_mold.version
@@ -938,7 +948,10 @@ module Pitchfork
 
     def spawn_missing_workers
       if REFORKING_AVAILABLE
-        return unless @children.mold
+        unless @children.mold
+          request_mold if @mold_retired
+          return
+        end
 
         version = @children.mold&.version || 0
         generation = @children.mold&.generation || 0
@@ -1006,6 +1019,42 @@ module Pitchfork
             end
           end
         end
+      end
+    end
+
+    def retire_idle_mold
+      return unless REFORKING_AVAILABLE && @retire_idle_mold_after
+
+      mold = @children.mold
+      unless mold && @children.workers_count == worker_processes && worker_processes > 0 && @children.settled?
+        @settled_since = nil
+        return
+      end
+
+      now = Pitchfork.time_now
+      @settled_since ||= now
+      return if now - @settled_since < @retire_idle_mold_after
+
+      if mold.soft_kill(:TERM)
+        logger.info("#{mold.to_log} idle for #{@retire_idle_mold_after}s, retiring it")
+        @mold_retired = true
+        @settled_since = nil
+      end
+    end
+
+    def request_mold
+      now = Pitchfork.time_now
+      return if @children.pending_promotion?
+      return if @mold_requested_at && now - @mold_requested_at < @spawn_timeout
+
+      if @mold_candidates.empty?
+        @mold_candidates = @children.workers.select { |w| w.pid && w.ready? && !w.exiting? }.sort_by { |w| w.busy? ? 1 : 0 }
+      end
+
+      if candidate = @mold_candidates.shift
+        @mold_requested_at = now
+        logger.info("no mold to spawn missing workers from, asking #{candidate.to_log} to promote itself")
+        @children.promote(candidate)
       end
     end
 

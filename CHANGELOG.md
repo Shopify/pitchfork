@@ -1,5 +1,7 @@
 # Unreleased
 
+- Add `retire_idle_mold_after` to terminate the mold once a generation is fully rolled out, and promote a worker if a new mold is needed.
+
 # 0.19.1
 
 - Close the monitor control socket read end and inherited sibling pipes in forked children.

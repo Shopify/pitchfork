@@ -606,6 +606,31 @@ For instance `refork_max_unavailable 5` means 5 workers may be unavailable durin
 
 The default is `(workers_processes * 0.1).ceil`, or `10%` rounded up.
 
+### `retire_idle_mold_after`
+
+```ruby
+retire_idle_mold_after 60
+```
+
+Terminates the mold once all workers have been up to date and ready for the given number of seconds.
+
+As workers handle requests they stop sharing some of their memory with the mold, so an idle mold ends up
+holding memory that nothing else uses. Retiring it gives that memory back to the system.
+
+If a mold is needed later, for instance because a worker exited, one of the remaining workers is promoted.
+This has a few consequences:
+
+- Replacing a worker takes longer, because the new mold has to run `after_mold_fork` first.
+- The promotion starts a new generation, so all the other workers are progressively replaced too.
+- If no remaining worker is fork safe, missing workers can't be replaced.
+- If all the workers exit at once, there is nothing left to promote and the server shuts down.
+
+It is best suited to applications that rarely lose workers outside of reforks.
+
+The default is `nil`, which means the mold is kept alive. It has no effect if reforking isn't available.
+
+Make sure to read the [fork safety guide](FORK_SAFETY.md) before enabling this setting.
+
 ### `max_consecutive_spawn_errors`
 
 ```ruby

@@ -175,6 +175,12 @@ module Pitchfork
       end
     end
 
+    def settled?
+      return false if pending_workers? || (@service && (@service.pending? || @service.outdated?))
+
+      @workers.each_value.all? { |w| w.ready? && !w.exiting? && !w.outdated? }
+    end
+
     def pending_promotion?
       !@pending_molds.empty?
     end
